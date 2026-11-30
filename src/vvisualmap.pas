@@ -90,8 +90,9 @@ protected
 public
   property Area : TArea read FArea;
   property Time : QWord read FTime;
-  // Something is still to be shown: a fade runs or a held change waits.
-  // Valid since the last Update.
+  // A held change still waits to be shown. Fades are cosmetic and finish on
+  // their own, so waiting for animations does not wait for them. Valid since
+  // the last Update.
   function Busy : Boolean; virtual;
 end;
 
@@ -275,7 +276,7 @@ end;
 
 function TGVisualMap.Busy : Boolean;
 begin
-  Exit( ( FFades > 0 ) or ( FPending > 0 ) );
+  Exit( FPending > 0 );
 end;
 
 end.
