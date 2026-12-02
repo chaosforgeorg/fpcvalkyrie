@@ -504,7 +504,7 @@ begin
   Exit(1);
 end;
 
-function lua_coord_real_distance( L: Plua_State): Integer; cdecl;
+function lua_coord_distance( L: Plua_State): Integer; cdecl;
 begin
   lua_pushnumber( L, RealDistance( vlua_tocoord( L, 1 ), vlua_tocoord( L, 2 ) ) );
   Exit(1);
@@ -1744,7 +1744,7 @@ const coordlib_sf : array[0..6] of luaL_Reg = (
   ( name : 'new';            func : @lua_coord_new; ),
   ( name : 'random';         func : @lua_coord_random; ),
   ( name : 'fast_distance';  func : @lua_coord_fast_distance; ),
-  ( name : 'real_distance';  func : @lua_coord_real_distance; ),
+  ( name : 'distance';       func : @lua_coord_distance; ),
   ( name : 'cross';          func : @lua_coord_cross; ),
   ( name : 'around';         func : @lua_coord_around; ),
   ( name : nil;              func : nil; )
