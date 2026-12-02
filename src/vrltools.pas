@@ -1284,6 +1284,8 @@ function TArea.RandomEdgeCoord( aRNG : TRNG ) : TCoord2D;
 var iRoll   : Integer;
     iXs,iYs : Integer;
 begin
+  // a single row or column is all edge; the formula below would count it twice
+  if ( A.X = B.X ) or ( A.Y = B.Y ) then Exit( RandomCoord( aRNG ) );
   iXs := B.X - A.X + 1;
   iYs := B.Y - A.Y - 1;
   iRoll := aRNG.RLongInt( 2 * iXs + 2 * iYs );
@@ -1308,6 +1310,17 @@ function TArea.RandomInnerEdgeCoord( aRNG : TRNG ) : TCoord2D;
 var iRoll   : Integer;
     iXs,iYs : Integer;
 begin
+  // a single row or column: its inner edge is everything but the two ends
+  if A.Y = B.Y then
+  begin
+    Result.Random( aRNG, A.ifInc( 1, 0 ), B.ifInc( -1, 0 ) );
+    Exit;
+  end;
+  if A.X = B.X then
+  begin
+    Result.Random( aRNG, A.ifInc( 0, 1 ), B.ifInc( 0, -1 ) );
+    Exit;
+  end;
   iXs := B.X - A.X - 1;
   iYs := B.Y - A.Y - 1;
   iRoll := aRNG.RLongInt( 2 * iXs + 2 * iYs );
