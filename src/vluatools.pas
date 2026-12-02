@@ -670,72 +670,76 @@ begin
 end;
 
 function lua_area_tostring( L: Plua_State): Integer; cdecl;
+var iArea : TArea;
 begin
-  lua_pushansistring( L, vlua_toarea( L, 1 ).ToString );
+  iArea := vlua_toarea( L, 1 );
+  lua_pushansistring( L, '(' + IntToStr( iArea.A.x ) + ',' + IntToStr( iArea.A.y ) + ')-('
+                           + IntToStr( iArea.B.x ) + ',' + IntToStr( iArea.B.y ) + ')' );
+  Exit(1);
+end;
+
+// Cell iterators yield one reused coord (upvalue 1) to avoid a per-step
+// allocation; callers clone values they keep. Upvalue 2 is the iterated area
+// (borrowed, so changing it in the loop body affects iteration); upvalues 3-4
+// hold the cursor, so changing the yielded coord does not.
+function lua_area_push_iterator( L: Plua_State; aStep : lua_CFunction ) : Integer;
+var iArea : PArea;
+begin
+  iArea := vlua_toparea( L, 1 );
+  vlua_pushcoord( L, iArea^.A );
+  lua_pushvalue( L, 1 );
+  lua_pushinteger( L, iArea^.A.x - 1 );
+  lua_pushinteger( L, iArea^.A.y );
+  lua_pushcclosure( L, aStep, 4 );
+  Exit(1);
+end;
+
+// Advances the cursor row-major and yields it; nil when the area is exhausted
+// (or improper). aEdges skips the interior of each middle row.
+function lua_area_iterator_step( L: Plua_State; aEdges : Boolean ) : Integer; inline;
+var iArea   : PArea;
+    iCursor : TCoord2D;
+begin
+  iArea     := vlua_toparea( L, lua_upvalueindex( 2 ) );
+  iCursor.x := lua_tointeger( L, lua_upvalueindex( 3 ) );
+  iCursor.y := lua_tointeger( L, lua_upvalueindex( 4 ) );
+  if iCursor.y > iArea^.B.y then begin lua_pushnil( L ); Exit(1); end;
+  Inc( iCursor.x );
+  if iCursor.x > iArea^.B.x then
+  begin
+    iCursor.x := iArea^.A.x;
+    Inc( iCursor.y );
+    lua_pushinteger( L, iCursor.y );
+    lua_replace( L, lua_upvalueindex( 4 ) );
+    if iCursor.y > iArea^.B.y then begin lua_pushnil( L ); Exit(1); end;
+  end;
+  if aEdges and ( iCursor.y <> iArea^.A.y ) and ( iCursor.y <> iArea^.B.y ) and ( iCursor.x = iArea^.A.x + 1 ) then
+    iCursor.x := iArea^.B.x;
+  lua_pushinteger( L, iCursor.x );
+  lua_replace( L, lua_upvalueindex( 3 ) );
+  PCoord2D( lua_touserdata( L, lua_upvalueindex( 1 ) ) )^ := iCursor;
+  lua_pushvalue( L, lua_upvalueindex( 1 ) );
   Exit(1);
 end;
 
 function lua_area_coords_closure( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    c    : PCoord2D;
 begin
-  Area := vlua_toparea( L, lua_upvalueindex(1) );
-  c    := vlua_topcoord( L, lua_upvalueindex(2) );
-
-  c^.x := c^.x + 1;
-  if c^.x > Area^.b.x then
-  begin
-    c^.x := Area^.a.x;
-    c^.y := c^.y + 1;
-    if c^.y > Area^.b.y then begin lua_pushnil( L ); Exit(1); end
-  end;
-
-  vlua_pushcoord( L, c^ );
-  Exit(1);
+  Exit( lua_area_iterator_step( L, False ) );
 end;
 
 function lua_area_coords( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    A    : TCoord2D;
 begin
-  Area := vlua_toparea( L, 1 );
-  A := Area^.A;
-  A.X := A.X - 1;
-  vlua_pushcoord( L, A );
-  lua_pushcclosure(L, @lua_area_coords_closure, 2);
-  Exit(1);
+  Exit( lua_area_push_iterator( L, @lua_area_coords_closure ) );
 end;
 
 function lua_area_edges_closure( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    c    : PCoord2D;
 begin
-  Area := vlua_toparea( L, lua_upvalueindex(1) );
-  c    := vlua_topcoord( L, lua_upvalueindex(2) );
-
-  c^.x := c^.x + 1;
-  if c^.x > Area^.b.x then
-  begin
-    c^.x := Area^.a.x;
-    c^.y := c^.y + 1;
-    if c^.y > Area^.b.y then begin lua_pushnil( L ); Exit(1); end
-  end;
-  if (c^.y <> Area^.a.y) and (c^.y <> Area^.b.y) and (c^.x = Area^.a.x + 1) then c^.x := Area^.b.x;
-
-  vlua_pushcoord( L, c^ );
-  Exit(1);
+  Exit( lua_area_iterator_step( L, True ) );
 end;
 
 function lua_area_edges( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    A    : TCoord2D;
 begin
-  Area := vlua_toparea( L, 1 );
-  A := Area^.A;
-  A.X := A.X - 1;
-  vlua_pushcoord( L, A );
-  lua_pushcclosure(L, @lua_area_edges_closure, 2);
-  Exit(1);
+  Exit( lua_area_push_iterator( L, @lua_area_edges_closure ) );
 end;
 
 function lua_area_corners_closure( L: Plua_State): Integer; cdecl;
@@ -799,69 +803,63 @@ begin
   Exit(1);
 end;
 
-function lua_area_shrink( L: Plua_State): Integer; cdecl;
-var iArea   : PArea;
+// Shrink/expand amount at aIndex: a coord, ( x, y ), or one integer for both
+// axes (default 1).
+function lua_area_amount( L: Plua_State; aIndex : Integer ) : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then iArea^.Shrink( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) )
-    else iArea^.Shrink( lua_tointeger_def( L, 2, 1 ) );
+  if vlua_iscoord( L, aIndex ) then
+    Exit( PCoord2D( lua_touserdata( L, aIndex ) )^ );
+  Result.x := luaL_optinteger( L, aIndex, 1 );
+  Result.y := luaL_optinteger( L, aIndex + 1, Result.x );
+end;
+
+function lua_area_shrink( L: Plua_State): Integer; cdecl;
+var iAmount : TCoord2D;
+begin
+  iAmount := lua_area_amount( L, 2 );
+  vlua_toparea( L, 1 )^.Shrink( iAmount.x, iAmount.y );
   Exit(0);
 end;
 
 function lua_area_shrinked( L: Plua_State): Integer; cdecl;
-var iArea   : PArea;
+var iAmount : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then vlua_pusharea( L, iArea^.Shrinked( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) ) )
-    else vlua_pusharea( L, iArea^.Shrinked( lua_tointeger_def( L, 2, 1 ) ) );
+  iAmount := lua_area_amount( L, 2 );
+  vlua_pusharea( L, vlua_toparea( L, 1 )^.Shrinked( iAmount.x, iAmount.y ) );
   Exit(1);
 end;
 
 function lua_area_expand( L: Plua_State): Integer; cdecl;
-var iArea   : PArea;
+var iAmount : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then iArea^.Expand( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) )
-    else iArea^.Expand( lua_tointeger_def( L, 2, 1 ) );
+  iAmount := lua_area_amount( L, 2 );
+  vlua_toparea( L, 1 )^.Expand( iAmount.x, iAmount.y );
   Exit(0);
 end;
 
 function lua_area_expanded( L: Plua_State): Integer; cdecl;
-var iArea : PArea;
+var iAmount : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then vlua_pusharea( L, iArea^.Expanded( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) ) )
-    else vlua_pusharea( L, iArea^.Expanded( lua_tointeger_def( L, 2, 1 ) ) );
+  iAmount := lua_area_amount( L, 2 );
+  vlua_pusharea( L, vlua_toparea( L, 1 )^.Expanded( iAmount.x, iAmount.y ) );
   Exit(1);
 end;
 
+// Clamps each corner of argument 1 into argument 2.
 function lua_area_clamp( L: Plua_State): Integer; cdecl;
-var Area : PArea;
+var iArea : PArea;
 begin
-  Area := vlua_toparea( L, 1 );
-  vlua_toparea( L, 2 )^.Clamp( Area^ );
+  iArea := vlua_toparea( L, 1 );
+  vlua_toparea( L, 2 )^.Clamp( iArea^ );
   Exit(0);
 end;
 
 function lua_area_clamped( L: Plua_State): Integer; cdecl;
-var Area : PArea;
+var iArea : PArea;
 begin
-  Area := vlua_toparea( L, 1 );
-  vlua_pusharea( L, Area^.Clamped( vlua_toparea( L, 2 )^ ) );
+  iArea := vlua_toparea( L, 1 );
+  vlua_pusharea( L, vlua_toparea( L, 2 )^.Clamped( iArea^ ) );
   Exit(1);
-end;
-
-function lua_area_fix( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-begin
-  Area := vlua_toparea( L, 1 );
-  if Area^.a.x > Area^.b.x then Area^.a.x := Area^.b.x;
-  if Area^.a.y > Area^.b.y then Area^.a.y := Area^.b.y;
-  Exit(0);
 end;
 
 function lua_area_proper( L: Plua_State): Integer; cdecl;
@@ -880,24 +878,24 @@ begin
   Exit(1);
 end;
 
+// Number of cells; 0 for an improper area.
 function lua_area_size( L: Plua_State): Integer; cdecl;
-var Area : PArea;
+var iDim : TCoord2D;
 begin
-  Area := vlua_toparea( L, 1 );
-  lua_pushinteger( L, Area^.EnclosedArea );
+  iDim := vlua_toparea( L, 1 )^.Dim;
+  if ( iDim.x <= 0 ) or ( iDim.y <= 0 )
+    then lua_pushinteger( L, 0 )
+    else lua_pushinteger( L, iDim.x * iDim.y );
   Exit(1);
 end;
 
 function lua_area_around( L: Plua_State): Integer; cdecl;
-var Where  : TCoord2D;
-    Amount : Integer;
+var iWhere  : TCoord2D;
+    iRadius : Integer;
 begin
-  Where  := vlua_tocoord( L, 1 );
-  Amount := lua_tointeger_def( L, 2, 1 );
-  vlua_pusharea( L, NewArea( Where, Amount ) );
-
-  // TODO: CLAMP?
-
+  iWhere  := vlua_tocoord( L, 1 );
+  iRadius := luaL_optinteger( L, 2, 1 );
+  vlua_pusharea( L, NewArea( iWhere.x - iRadius, iWhere.y - iRadius, iWhere.x + iRadius, iWhere.y + iRadius ) );
   Exit(1);
 end;
 
@@ -946,33 +944,43 @@ begin
   Exit(1);
 end;
 
+// Upvalue 1 is the method table; static area functions are not visible
+// through instances.
 function lua_area_index( L: Plua_State ): Integer; cdecl;
-var Area  : PArea;
-    Index : AnsiString;
+var iArea : PArea;
+    iKey  : PChar;
+    iLen  : LongWord;
 begin
-  Area  := vlua_toparea( L, 1 );
-  Index := lua_tostring( L, 2 );
-       if Index = 'a' then vlua_pushcoord( L, Area^.a )
-  else if Index = 'b' then vlua_pushcoord( L, Area^.b )
-  else
-    begin
-      lua_getglobal( L, 'area' );
-      lua_pushvalue( L, -2 );
-      lua_rawget( L, -2 );
-    end;
+  iArea := vlua_toparea( L, 1 );
+  iLen  := 0;
+  if lua_type( L, 2 ) = LUA_TSTRING then
+  begin
+    iKey := lua_tolstring( L, 2, @iLen );
+    if iLen = 1 then
+      case iKey^ of
+        'a' : begin vlua_pushcoord( L, iArea^.A ); Exit(1); end;
+        'b' : begin vlua_pushcoord( L, iArea^.B ); Exit(1); end;
+      end;
+  end;
+  lua_pushvalue( L, 2 );
+  lua_rawget( L, lua_upvalueindex( 1 ) );
   Exit(1);
 end;
 
 function lua_area_newindex( L: Plua_State ): Integer; cdecl;
-var Area  : PArea;
-    Index : AnsiString;
-    Value : TCoord2D;
+var iArea : PArea;
+    iKey  : PChar;
+    iLen  : LongWord;
 begin
-  Area  := vlua_toparea( L, 1 );
-  Index := lua_tostring( L, 2 );
-  Value := vlua_tocoord( L, 3 );
-       if Index = 'a' then Area^.a := Value
-  else if Index = 'b' then Area^.b := Value;
+  iArea := vlua_toparea( L, 1 );
+  iLen  := 0;
+  if lua_type( L, 2 ) <> LUA_TSTRING then Exit(0);
+  iKey := lua_tolstring( L, 2, @iLen );
+  if iLen <> 1 then Exit(0);
+  case iKey^ of
+    'a' : iArea^.A := vlua_tocoord( L, 3 );
+    'b' : iArea^.B := vlua_tocoord( L, 3 );
+  end;
   Exit(0);
 end;
 
@@ -1769,8 +1777,15 @@ const coordlib_sm : array[0..1] of luaL_Reg = (
   ( name : nil;          func : nil; )
   );
 
-const arealib_f : array[0..25] of luaL_Reg = (
+// Static area namespace: constructors.
+const arealib_sf : array[0..2] of luaL_Reg = (
   ( name : 'new';            func : @lua_area_new; ),
+  ( name : 'around';         func : @lua_area_around; ),
+  ( name : nil;              func : nil; )
+  );
+
+// Instance methods.
+const arealib_f : array[0..22] of luaL_Reg = (
   ( name : 'get';            func : @lua_area_get; ),
   ( name : 'clone';          func : @lua_area_clone; ),
   ( name : 'tostring';       func : @lua_area_tostring; ),
@@ -1780,11 +1795,9 @@ const arealib_f : array[0..25] of luaL_Reg = (
   ( name : 'expanded';       func : @lua_area_expanded; ),
   ( name : 'clamp';          func : @lua_area_clamp; ),
   ( name : 'clamped';        func : @lua_area_clamped; ),
-  ( name : 'fix';            func : @lua_area_fix; ),
   ( name : 'proper';         func : @lua_area_proper; ),
   ( name : 'dim';            func : @lua_area_dim; ),
   ( name : 'size';           func : @lua_area_size; ),
-  ( name : 'around';         func : @lua_area_around; ),
   ( name : 'clamp_coord';    func : @lua_area_clamp_coord; ),
   ( name : 'contains';       func : @lua_area_contains; ),
   ( name : 'is_edge';        func : @lua_area_is_edge; ),
@@ -1801,9 +1814,8 @@ const arealib_f : array[0..25] of luaL_Reg = (
   ( name : nil;              func : nil; )
   );
 
-const arealib_m : array[0..5] of luaL_Reg = (
+const arealib_m : array[0..4] of luaL_Reg = (
   ( name : '__eq';       func : @lua_area_eq; ),
-  ( name : '__index';    func : @lua_area_index; ),
   ( name : '__newindex'; func : @lua_area_newindex; ),
   ( name : '__tostring'; func : @lua_area_tostring; ),
   ( name : '__call';     func : @lua_area_coords; ),
@@ -1988,7 +2000,11 @@ procedure RegisterAreaClass( L: Plua_State );
 begin
   vlua_newmetatable( L, VALKYRIE_AREA );
   luaL_register( L, nil, arealib_m );
-  luaL_register( L, 'area', arealib_f );
+  lua_createtable( L, 0, High( arealib_f ) );
+  luaL_register( L, nil, arealib_f );
+  lua_pushcclosure( L, @lua_area_index, 1 );
+  lua_setfield( L, -2, '__index' );
+  luaL_register( L, 'area', arealib_sf );
 
   lua_createtable( L, 0, 0 );
   luaL_register( L, nil, arealib_sm );

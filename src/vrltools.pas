@@ -1281,8 +1281,8 @@ begin
 end;
 
 function TArea.RandomEdgeCoord( aRNG : TRNG ) : TCoord2D;
-var iRoll  : Word;
-    iXs,iYs : Word;
+var iRoll   : Integer;
+    iXs,iYs : Integer;
 begin
   iXs := B.X - A.X + 1;
   iYs := B.Y - A.Y - 1;
@@ -1305,8 +1305,8 @@ begin
 end;
 
 function TArea.RandomInnerEdgeCoord( aRNG : TRNG ) : TCoord2D;
-var iRoll  : Word;
-    iXs,iYs : Word;
+var iRoll   : Integer;
+    iXs,iYs : Integer;
 begin
   iXs := B.X - A.X - 1;
   iYs := B.Y - A.Y - 1;
@@ -1346,7 +1346,7 @@ end;
 function TArea.RandomSubArea( aRNG : TRNG; aDim : TCoord2D ) : TArea;
 var iCoord : TCoord2D;
 begin
-  iCoord.Random( aRNG, A, B - aDim );
+  iCoord.Random( aRNG, A, B - aDim + UnitCoord2D );
   Result.Create( iCoord, iCoord + aDim.ifInc( -1, -1 ) );
 end;
 
@@ -1456,10 +1456,10 @@ end;
 
 procedure TArea.Expand ( x, y : Integer ) ;
 begin
-  A.x += x;
-  A.y += y;
-  B.x -= x;
-  B.y -= y;
+  A.x -= x;
+  A.y -= y;
+  B.x += x;
+  B.y += y;
 end;
 
 function TArea.TopRight: TCoord2D;
