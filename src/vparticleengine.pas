@@ -16,7 +16,7 @@ type
   );
   TParticleFlags = set of TParticleFlag;
 
-  TParticle = packed record
+  TParticle = record
     Position       : TVec3f;
     Origin         : TVec3f;
     Velocity       : TVec3f;
@@ -51,7 +51,7 @@ type
   TEmitterFlags = set of TEmitterFlag;
 
   PParticleEmitterData = ^TParticleEmitterData;
-  TParticleEmitterData = packed record
+  TParticleEmitterData = record
     Flags           : TEmitterFlags;
     Shape           : TEmitterShape;
     ShapeParams     : TVec3f;
@@ -79,7 +79,7 @@ type
     BurstCount      : Word;
   end;
 
-  TParticleEmitter = packed record
+  TParticleEmitter = record
     Used          : Boolean;
     Active        : Boolean;
     HasBurst      : Boolean;
