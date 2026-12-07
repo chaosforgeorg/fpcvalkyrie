@@ -1,11 +1,11 @@
 {$INCLUDE valkyrie.inc}
-// @abstract(Timed decal store for Valkyrie)
+// @abstract(Decal store for Valkyrie)
 //
 // Decals are sprites left on a cell map, kept at pixel positions. Each is
-// shown from a presentation time and, once its cell is cleared, until one.
-// Times are the owner's presentation clock: the store only compares them.
-// The store is bounded; when it is full, the oldest decal is dropped. A
-// count of the decals on each cell lets clearing skip empty cells.
+// shown from a presentation time, on the owner's clock: the store only
+// compares times. The store is bounded; when it is full, the oldest decal is
+// dropped. A count of the decals on each cell lets clearing skip empty cells.
+// Decals are kept in the order they were added, which is their draw order.
 //
 //  @html <div class="license">
 //  This library is free software; you can redistribute it and/or modify it
@@ -26,15 +26,10 @@ unit vdecals;
 interface
 uses classes, vgenerics, vvector, vrltools;
 
-const DecalNever = High( QWord );
-
 type TDecal = record
   Position : TVec2i;
   Sprite   : DWord;
-  // Shown from ShowAt until HideAt; HideAt is DecalNever until the cell is
-  // cleared.
   ShowAt   : QWord;
-  HideAt   : QWord;
 end;
 
 type TDecalBuffer = specialize TGRingBuffer< TDecal >;
@@ -45,18 +40,16 @@ type TDecalStore = class
   constructor Create( const aArea : TArea; aCellSize : Integer; aCapacity : Integer );
   // Adds a decal shown from aShowAt.
   procedure Add( const aPosition : TVec2i; aSprite : DWord; aShowAt : QWord );
-  // The decals on aCoord are no longer shown from aAt.
-  procedure ClearCell( const aCoord : TCoord2D; aAt : QWord );
-  // Drops the decals no longer shown at aTime.
-  procedure Update( aTime : QWord );
-  // Ends all timing: every decal is shown, and cleared ones are dropped.
+  // Removes the decals on aCoord.
+  procedure ClearCell( const aCoord : TCoord2D );
+  // Ends all timing: every decal is shown.
   procedure Synchronize;
   procedure Clear;
   // Saves and loads the decals without their timing, as Synchronize leaves
   // them; loading replaces the decals.
   procedure WriteToStream( aStream : TStream );
   procedure ReadFromStream( aStream : TStream );
-  // Whether a decal still appears or disappears after aTime.
+  // Whether a decal still appears after aTime.
   function Pending( aTime : QWord ) : Boolean;
   // The cell a decal at aPosition lies on.
   function CellOf( const aPosition : TVec2i ) : TCoord2D;
@@ -67,15 +60,11 @@ private
   FWidth    : Integer;
   FCellSize : Integer;
   FData     : TDecalBuffer;
-  // Decals not yet cleared on each cell of FArea.
+  // Decals on each cell of FArea.
   FCounts   : array of Word;
-  // The earliest HideAt of the decals, and the latest time any decal
-  // appears or disappears at.
-  FNextHide : QWord;
+  // The latest time any decal appears at.
   FLastDue  : QWord;
-  function CountIndex( const aDecal : TDecal; out aIndex : Integer ) : Boolean;
-  procedure Uncount( const aDecal : TDecal );
-  procedure DropHidden( aTime : QWord );
+  function CountIndex( const aCoord : TCoord2D; out aIndex : Integer ) : Boolean;
 public
   property Data : TDecalBuffer read FData;
 end;
@@ -102,24 +91,15 @@ end;
 
 class function TDecalStore.Shown( const aDecal : TDecal; aTime : QWord ) : Boolean; inline;
 begin
-  Exit( ( aDecal.ShowAt <= aTime ) and ( aTime < aDecal.HideAt ) );
+  Exit( aDecal.ShowAt <= aTime );
 end;
 
-function TDecalStore.CountIndex( const aDecal : TDecal; out aIndex : Integer ) : Boolean;
-var iCell : TCoord2D;
+function TDecalStore.CountIndex( const aCoord : TCoord2D; out aIndex : Integer ) : Boolean;
 begin
   aIndex := -1;
-  if aDecal.HideAt <> DecalNever then Exit( False );
-  iCell := CellOf( aDecal.Position );
-  if not FArea.Contains( iCell ) then Exit( False );
-  aIndex := ( iCell.Y - FArea.A.Y ) * FWidth + ( iCell.X - FArea.A.X );
+  if not FArea.Contains( aCoord ) then Exit( False );
+  aIndex := ( aCoord.Y - FArea.A.Y ) * FWidth + ( aCoord.X - FArea.A.X );
   Exit( True );
-end;
-
-procedure TDecalStore.Uncount( const aDecal : TDecal );
-var iIndex : Integer;
-begin
-  if CountIndex( aDecal, iIndex ) then Dec( FCounts[ iIndex ] );
 end;
 
 procedure TDecalStore.Add( const aPosition : TVec2i; aSprite : DWord; aShowAt : QWord );
@@ -127,70 +107,45 @@ var iDecal : TDecal;
     iIndex : Integer;
 begin
   // A full buffer drops its oldest decal.
-  if FData.Size = FData.Capacity then Uncount( FData.Front );
+  if ( FData.Size = FData.Capacity ) and CountIndex( CellOf( FData.Front.Position ), iIndex ) then
+    Dec( FCounts[ iIndex ] );
   iDecal.Position := aPosition;
   iDecal.Sprite   := aSprite;
   iDecal.ShowAt   := aShowAt;
-  iDecal.HideAt   := DecalNever;
   FData.PushBack( iDecal );
-  if CountIndex( iDecal, iIndex ) then Inc( FCounts[ iIndex ] );
+  if CountIndex( CellOf( aPosition ), iIndex ) then Inc( FCounts[ iIndex ] );
   FLastDue := Max( FLastDue, aShowAt );
 end;
 
-procedure TDecalStore.ClearCell( const aCoord : TCoord2D; aAt : QWord );
-var i, iIndex : Integer;
-    iDecal    : TDecal;
-begin
-  if not FArea.Contains( aCoord ) then Exit;
-  iIndex := ( aCoord.Y - FArea.A.Y ) * FWidth + ( aCoord.X - FArea.A.X );
-  if FCounts[ iIndex ] = 0 then Exit;
-  for i := 0 to FData.Size - 1 do
-  begin
-    iDecal := FData[i];
-    if ( iDecal.HideAt = DecalNever ) and ( CellOf( iDecal.Position ) = aCoord ) then
-    begin
-      iDecal.HideAt := aAt;
-      FData[i] := iDecal;
-    end;
-  end;
-  FCounts[ iIndex ] := 0;
-  FNextHide := Min( FNextHide, aAt );
-  FLastDue  := Max( FLastDue, aAt );
-end;
-
-procedure TDecalStore.DropHidden( aTime : QWord );
+procedure TDecalStore.ClearCell( const aCoord : TCoord2D );
 var iKept  : array of TDecal;
     iDecal : TDecal;
+    iIndex : Integer;
     iCount : Integer;
     i      : Integer;
 begin
+  if not CountIndex( aCoord, iIndex ) then Exit;
+  if FCounts[ iIndex ] = 0 then Exit;
   iKept := nil;
   SetLength( iKept, FData.Size );
-  iCount    := 0;
-  FNextHide := DecalNever;
+  iCount := 0;
   for iDecal in FData do
-    if iDecal.HideAt > aTime then
+    if not ( CellOf( iDecal.Position ) = aCoord ) then
     begin
       iKept[ iCount ] := iDecal;
       Inc( iCount );
-      FNextHide := Min( FNextHide, iDecal.HideAt );
     end;
   FData.Clear;
   for i := 0 to iCount - 1 do
     FData.PushBack( iKept[i] );
-end;
-
-procedure TDecalStore.Update( aTime : QWord );
-begin
-  if FNextHide <= aTime then DropHidden( aTime );
+  FCounts[ iIndex ] := 0;
 end;
 
 procedure TDecalStore.Synchronize;
 var i      : Integer;
     iDecal : TDecal;
 begin
-  // Every cleared decal goes, whenever its time.
-  if FNextHide <> DecalNever then DropHidden( DecalNever - 1 );
+  if FLastDue = 0 then Exit;
   for i := 0 to FData.Size - 1 do
   begin
     iDecal := FData[i];
@@ -207,8 +162,7 @@ procedure TDecalStore.Clear;
 begin
   FData.Clear;
   if Length( FCounts ) > 0 then FillChar( FCounts[0], Length( FCounts ) * SizeOf( Word ), 0 );
-  FNextHide := DecalNever;
-  FLastDue  := 0;
+  FLastDue := 0;
 end;
 
 function TDecalStore.Pending( aTime : QWord ) : Boolean;
@@ -218,19 +172,14 @@ end;
 
 procedure TDecalStore.WriteToStream( aStream : TStream );
 var iDecal : TDecal;
-    iCount : DWord;
 begin
-  iCount := 0;
+  aStream.WriteDWord( FData.Size );
   for iDecal in FData do
-    if iDecal.HideAt = DecalNever then Inc( iCount );
-  aStream.WriteDWord( iCount );
-  for iDecal in FData do
-    if iDecal.HideAt = DecalNever then
-    begin
-      aStream.WriteDWord( DWord( iDecal.Position.X ) );
-      aStream.WriteDWord( DWord( iDecal.Position.Y ) );
-      aStream.WriteDWord( iDecal.Sprite );
-    end;
+  begin
+    aStream.WriteDWord( DWord( iDecal.Position.X ) );
+    aStream.WriteDWord( DWord( iDecal.Position.Y ) );
+    aStream.WriteDWord( iDecal.Sprite );
+  end;
 end;
 
 procedure TDecalStore.ReadFromStream( aStream : TStream );

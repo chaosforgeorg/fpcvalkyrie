@@ -51,6 +51,8 @@ public
   // Hides changes of aCoord and its neighbours for aDelay ms. Neighbours
   // are included because their appearance is derived from the cell.
   procedure Hold( const aCoord : TCoord2D; aDelay : DWord );
+  // Whether changes of aCoord are still hidden by a hold.
+  function Held( const aCoord : TCoord2D ) : Boolean; inline;
   // Ends every hold and fade: afterwards the map equals its source.
   procedure Synchronize; virtual;
   function Contains( const aCoord : TCoord2D ) : Boolean; inline;
@@ -211,6 +213,11 @@ begin
     iCell := Cell( iCoord );
     iCell^.HoldUntil := Max( iCell^.HoldUntil, FTime + aDelay );
   end;
+end;
+
+function TGVisualMap.Held( const aCoord : TCoord2D ) : Boolean; inline;
+begin
+  Exit( Cell( aCoord )^.HoldUntil > FTime );
 end;
 
 procedure TGVisualMap.Synchronize;
