@@ -141,8 +141,8 @@ end;
 type TGLTexturedColored4Quads = class( TGLTexturedQuads )
   constructor Create;
   procedure PushQuad ( aUR, aLL : TGLVec3i; aColor, aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL : TGLVec2f ) ;
-  procedure PushQuad ( aUR, aLL : TGLVec3i; aColorQuad : TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL : TGLVec2f ) ;
-  procedure PushQuad ( aCoord : TGLQVec3i; aColorQuad : TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL : TGLVec2f ) ;
+  procedure PushQuad ( aUR, aLL : TGLVec3i; const aColorQuad : TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL : TGLVec2f ) ;
+  procedure PushQuad ( aCoord : TGLQVec3i; const aColorQuad : TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL : TGLVec2f ) ;
   procedure PushRotatedQuad ( aCenter, aSize : TGLVec3i; aDegrees : Single; aColor, aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL : TGLVec2f ) ;
   procedure Append( aList : TGLTexturedColored4Quads );
 private
@@ -1101,13 +1101,13 @@ begin
   PushAttributes( TGLQVec4f.CreateAll( aColor ), aCosColor, aGlowColor, aEmissive );
 end;
 
-procedure TGLTexturedColored4Quads.PushQuad(aUR, aLL: TGLVec3i; aColorQuad: TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL: TGLVec2f);
+procedure TGLTexturedColored4Quads.PushQuad(aUR, aLL: TGLVec3i; const aColorQuad: TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL: TGLVec2f);
 begin
   inherited PushQuad(aUR, aLL, aTUR, aTLL );
   PushAttributes( aColorQuad, aCosColor, aGlowColor, aEmissive );
 end;
 
-procedure TGLTexturedColored4Quads.PushQuad(aCoord: TGLQVec3i; aColorQuad: TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL: TGLVec2f);
+procedure TGLTexturedColored4Quads.PushQuad(aCoord: TGLQVec3i; const aColorQuad: TGLQVec4f; aCosColor, aGlowColor, aEmissive : TGLVec4f; aTUR, aTLL: TGLVec2f);
 begin
   inherited PushQuad(aCoord, aTUR, aTLL );
   PushAttributes( aColorQuad, aCosColor, aGlowColor, aEmissive );

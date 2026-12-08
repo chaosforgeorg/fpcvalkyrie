@@ -47,7 +47,11 @@ function LoadGL3 ( const aPath : AnsiString ) : Boolean;
   end;
   function GetSymbolExt( const aSymbol : AnsiString ) : Pointer;
   begin
+    {$IFDEF DARWIN}
+    GetSymbolExt := GL3.Get( PChar(aSymbol) );
+    {$ELSE}
     GetSymbolExt := glExtLoader( PChar(aSymbol) );
+    {$ENDIF}
     if GetSymbolExt = nil then
       raise ELibraryError.Create( 'GL3 : SymbolExt "'+aSymbol+'" not found!' );
   end;
@@ -62,7 +66,9 @@ begin
   if GL3 = nil then Exit( False );
 
 {$IFDEF UNIX}
+  {$IFNDEF DARWIN}
   Pointer( glExtLoader ) := GetSymbol( 'glXGetProcAddress' );
+  {$ENDIF}
 {$ELSE}
   Pointer( glExtLoader ) := GetSymbol( 'wglGetProcAddress' );
 {$ENDIF}

@@ -333,6 +333,7 @@ begin
     SDL_EVENT_KEY_DOWN : Exit( SDLKeyEventToIOEvent( event ) );
     SDL_EVENT_KEY_UP   : Exit( SDLKeyEventToIOEvent( event ) );
     SDL_EVENT_TEXT_INPUT : Exit( SDLTextEventToIOEvent( event ) );
+    SDL_EVENT_QUIT     : Exit( SDLSystemEventToIOEvent( event ) );
 
     SDL_EVENT_MOUSE_MOTION     : Exit( MouseMoveEventToIOEvent( event ) );
     SDL_EVENT_MOUSE_BUTTON_DOWN : Exit( MouseEventToIOEvent( event ) );
@@ -538,6 +539,7 @@ begin
   SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, 3 );
   SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 3 );
   SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE );
+  SDL_GL_SetAttribute( SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG );
 
   FWindow := SDL_CreateWindow( 'Valkyrie SDL Application', 1280, 720, iFlags );
   if FWindow = nil then
