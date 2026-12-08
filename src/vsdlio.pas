@@ -333,6 +333,7 @@ begin
     SDL_EVENT_KEY_DOWN : Exit( SDLKeyEventToIOEvent( event ) );
     SDL_EVENT_KEY_UP   : Exit( SDLKeyEventToIOEvent( event ) );
     SDL_EVENT_TEXT_INPUT : Exit( SDLTextEventToIOEvent( event ) );
+    SDL_EVENT_QUIT     : Exit( SDLSystemEventToIOEvent( event ) );
 
     SDL_EVENT_MOUSE_MOTION     : Exit( MouseMoveEventToIOEvent( event ) );
     SDL_EVENT_MOUSE_BUTTON_DOWN : Exit( MouseEventToIOEvent( event ) );
