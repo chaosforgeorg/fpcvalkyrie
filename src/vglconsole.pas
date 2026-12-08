@@ -77,7 +77,7 @@ end;
 
 implementation
 
-uses dateutils, vgl3library, vmath, vutil, vcolor;
+uses dateutils, vgl3library, vmath, vutil, vcolor, vimage, vglimage;
 
 var EmptyTexCoord  : TGLRawQTexCoord;
 
@@ -236,15 +236,17 @@ begin
 end;
 
 constructor TGLConsoleRenderer.Create( aDriver : TIODriver; aFont : AnsiString; aFontGridX, aFontCount, aFontShift, aSizeX, aSizeY : DWord; aLineSpace : DWord; aReqCapabilities : TIOConsoleCapSet ) ;
-var iTexture : TTexture;
+var iImage   : TImage;
+    iTexture : TTexture;
 begin
   FDriver := aDriver;
   inherited Create( aSizeX, aSizeY, aReqCapabilities );
   FGlyphStretch := False;
-  FTextures := TTextureManager.Create();
-  iTexture  := FTextures[ FTextures.AddFile( aFont, FTextures.BlendDefault ) ];
-  iTexture.Image.SubstituteColor( ColorBlack, ColorZero );
-  iTexture.Upload;
+  FTextures := TTextureManager.Create;
+  iImage    := LoadImage( aFont );
+  iImage.SubstituteColor( ColorBlack, ColorZero );
+  iTexture  := FTextures[ FTextures.AddImage( aFont, iImage ) ];
+  iTexture.Upload( False );
   Initialize( TBitmapFont.CreateFromGrid( iTexture, aFontGridX, aFontCount, aFontShift ), aLineSpace );
 end;
 

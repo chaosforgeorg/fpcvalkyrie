@@ -34,8 +34,6 @@ TImage = class
     procedure ApplyMatrix( Matrix : PSingle );
     destructor Destroy; override;
   private
-    FRawX  : DWord;
-    FRawY  : DWord;
     FSizeX : DWord;
     FSizeY : DWord;
     FSize  : DWord;
@@ -43,8 +41,6 @@ TImage = class
 
     procedure Resize( NewSizeX, NewSizeY : DWord );
   public
-    property RawX  : DWord read FRawX write FRawX;
-    property RawY  : DWord read FRawY write FRawY;
     property SizeX : DWord read FSizeX;
     property SizeY : DWord read FSizeY;
     property Size  : DWord read FSize;

@@ -3,23 +3,18 @@ unit vtextures;
 interface
 uses Classes, SysUtils, vnode, vimage, vgenerics, vgltypes;
 
+// Owns its decoded image only until Upload; afterwards the GPU texture is the
+// sole copy of the pixels.
 type TTexture = class( TVObject )
-  constructor Create( aImage : TImage; aBlend : Boolean );
-  procedure Upload;
+  constructor Create( aImage : TImage );
+  procedure Upload( aBlend : Boolean; aIs3D : Boolean = False );
   destructor Destroy; override;
 private
-  FImage  : TImage;
-  FBlend  : Boolean;
-  FIs3D   : Boolean;
-  FGLID   : DWord;
-  FSize   : TGLVec2i;
-  FGLSize : TGLVec2f;
+  FImage : TImage;
+  FGLID  : DWord;
+  FSize  : TGLVec2i;
 public
-  property Image     : TImage   read FImage;
-  property GLSize    : TGLVec2f read FGLSize;
   property Size      : TGLVec2i read FSize;
-  property Blend     : Boolean  read FBlend write FBlend;
-  property Is3D      : Boolean  read FIs3D write FIs3D;
   property GLTexture : DWord    read FGLID;
 end;
 
@@ -29,13 +24,11 @@ type TTextureArray     = specialize TGObjectArray<TTexture>;
 
 
 type TTextureManager = class( TVObject )
-  constructor Create( aDefaultBlend : Boolean = False );
+  constructor Create;
   procedure Clear;
   destructor Destroy; override;
 
-  function AddImage( const aID : AnsiString; aImage : TImage; aBlend : Boolean ) : TTextureID;
-  function AddFile( const aFilename : AnsiString; aBlend : Boolean ) : TTextureID;
-  function AddFile( const aFilename : AnsiString; const aID : AnsiString; aBlend : Boolean ) : TTextureID;
+  function AddImage( const aID : AnsiString; aImage : TImage ) : TTextureID;
   procedure LoadTextureFolder( const aFolder : AnsiString );
   procedure LoadTextureCallback( aStream : TStream; aName : Ansistring; aSize : DWord );
   procedure Upload;
@@ -47,39 +40,33 @@ type TTextureManager = class( TVObject )
 protected
   FTextureIDs : TTextureIDHashMap;
   FTextures   : TTextureArray;
-  FBlendDef   : Boolean;
 public
   property TextureID[ const aIndex : AnsiString ] : TTextureID read GetTextureID;
   property Texture[ const aID : TTextureID ] : TTexture read GetTexture; default;
   property Textures[ const aIndex : AnsiString ] : TTexture read GetTexture;
-  property BlendDefault : Boolean read FBlendDef write FBlendDef;
 end;
 
 implementation
 
 uses vgl3library, vglimage;
 
-constructor TTexture.Create( aImage : TImage; aBlend : Boolean );
+constructor TTexture.Create( aImage : TImage );
 begin
   FImage := aImage;
-  FBlend := aBlend;
-  FIs3D  := False;
   FGLID  := 0;
-  FSize   := TGLVec2i.Create( aImage.RawX, aImage.RawY );
-  FGLSize := TGLVec2f.Create( aImage.RawX / aImage.SizeX, aImage.RawY / aImage.SizeY );
+  FSize  := TGLVec2i.Create( aImage.SizeX, aImage.SizeY );
 end;
 
-procedure TTexture.Upload;
-var iGLBlend   : GLInt;
+procedure TTexture.Upload( aBlend : Boolean; aIs3D : Boolean );
+var iGLBlend : GLInt;
 begin
-  glGenTextures( 1, @FGLID );
-
-  if FBlend
-    then iGLBlend := GL_LINEAR
-    else iGLBlend := GL_NEAREST;
-
-  if FIs3d then
+  Assert( FGLID = 0 );
+  if aIs3D then
   begin
+    if aBlend
+      then iGLBlend := GL_LINEAR
+      else iGLBlend := GL_NEAREST;
+    glGenTextures( 1, @FGLID );
     glBindTexture( GL_TEXTURE_3D, FGLID );
     glTexParameteri( GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, iGLBlend );
     glTexParameteri( GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, iGLBlend );
@@ -92,32 +79,24 @@ begin
     glBindTexture( GL_TEXTURE_3D, 0 );
   end
   else
-  begin
-    glBindTexture( GL_TEXTURE_2D, FGLID );
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, iGLBlend );
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, iGLBlend );
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
-      FImage.SizeX, FImage.SizeY, 0, GL_RGBA, GL_UNSIGNED_BYTE, FImage.Data );
-    glBindTexture( GL_TEXTURE_2D, 0 );
-  end;
+    FGLID := UploadImage( FImage, aBlend );
+  FreeAndNil( FImage );
 end;
 
 destructor TTexture.Destroy;
 begin
   FreeAndNil( FImage );
-  if FGLID <> 0 then
-    glDeleteTextures( 1, @FGLID );
+  UnUploadImage( FGLID );
   inherited Destroy;
 end;
 
 { TTextureManager }
 
-constructor TTextureManager.Create( aDefaultBlend : Boolean = False );
+constructor TTextureManager.Create;
 begin
   LoadGL3;
   FTextureIDs := TTextureIDHashMap.Create( HashMap_RaiseAll );
   FTextures   := TTextureArray.Create;
-  FBlendDef   := aDefaultBlend;
 end;
 
 procedure TTextureManager.Clear;
@@ -133,75 +112,53 @@ begin
   inherited Destroy;
 end;
 
-function TTextureManager.AddImage ( const aID : AnsiString; aImage : TImage; aBlend : Boolean ) : TTextureID;
+function TTextureManager.AddImage( const aID : AnsiString; aImage : TImage ) : TTextureID;
 begin
-  Result := FTextures.Push( TTexture.Create(aImage, aBlend) );
+  Result := FTextures.Push( TTexture.Create( aImage ) );
   FTextureIDs[ aID ] := Result;
 end;
 
-function TTextureManager.AddFile ( const aFilename : AnsiString; aBlend : Boolean ) : TTextureID;
-var iName      : AnsiString;
+procedure TTextureManager.LoadTextureFolder( const aFolder : AnsiString );
+var iSearchRec : TSearchRec;
 begin
-  iName := aFileName;
-  Delete(iName,Length(iName)-3,4);
-  Exit( AddImage( iName, LoadImage( aFileName ), aBlend ) );
-end;
-
-function TTextureManager.AddFile ( const aFilename : AnsiString; const aID : AnsiString; aBlend : Boolean ) : TTextureID;
-begin
-  Exit( AddImage( aID, LoadImage( aFileName ), aBlend ) );
-end;
-
-procedure TTextureManager.LoadTextureFolder ( const aFolder : AnsiString ) ;
-var iName      : AnsiString;
-    iSearchRec : TSearchRec;
-begin
-  if FindFirst(aFolder + PathDelim + '*.png',faAnyFile,iSearchRec) = 0 then
+  if FindFirst( aFolder + PathDelim + '*.png', faAnyFile, iSearchRec ) = 0 then
   repeat
-    iName := iSearchRec.Name;
-    Delete(iName,Length(iName)-3,4);
-    AddImage( iName, LoadImage(aFolder + PathDelim + iSearchRec.Name ), FBlendDef );
-  until (FindNext(iSearchRec) <> 0);
+    AddImage( ChangeFileExt( iSearchRec.Name, '' ), LoadImage( aFolder + PathDelim + iSearchRec.Name ) );
+  until FindNext( iSearchRec ) <> 0;
+  FindClose( iSearchRec );
 end;
 
-procedure TTextureManager.LoadTextureCallback ( aStream : TStream; aName : Ansistring; aSize : DWord ) ;
-var iName      : AnsiString;
+procedure TTextureManager.LoadTextureCallback( aStream : TStream; aName : Ansistring; aSize : DWord );
 begin
-  iName := aName;
-  Delete(iName,Length(iName)-3,4);
-  AddImage( iName, LoadImage( aStream, aSize ), FBlendDef );
+  AddImage( ChangeFileExt( aName, '' ), LoadImage( aStream, aSize ) );
 end;
 
 procedure TTextureManager.Upload;
-var iIndex : DWord;
+var iTexture : TTexture;
 begin
-  if FTextures.Size = 0 then Exit;
-  for iIndex := 0 to FTextures.Size-1 do
-    if FTextures[ iIndex ].GLTexture = 0 then
-      FTextures[ iIndex ].Upload;
+  for iTexture in FTextures do
+    if iTexture.GLTexture = 0 then
+      iTexture.Upload( False );
 end;
 
 function TTextureManager.Exists( const aTextureName : AnsiString ) : Boolean;
 begin
-  Exit( FTextureIDs.Exists(aTextureName) );
+  Exit( FTextureIDs.Exists( aTextureName ) );
 end;
 
-function TTextureManager.GetTextureID ( const aTextureName : AnsiString ) : TTextureID;
+function TTextureManager.GetTextureID( const aTextureName : AnsiString ) : TTextureID;
 begin
   Exit( FTextureIDs[ aTextureName ] );
 end;
 
-function TTextureManager.GetTexture ( const aTextureID : TTextureID ) : TTexture;
+function TTextureManager.GetTexture( const aTextureID : TTextureID ) : TTexture;
 begin
   Exit( FTextures[ aTextureID-1 ] );
 end;
 
-function TTextureManager.GetTexture ( const aTextureName : AnsiString ) : TTexture;
+function TTextureManager.GetTexture( const aTextureName : AnsiString ) : TTexture;
 begin
   Exit( FTextures[ FTextureIDs[ aTextureName ]-1 ] );
 end;
 
-
-
 end.
-

@@ -40,8 +40,6 @@ begin
     end;
 
     Result := TImage.CreateAssign( iBuf, aSurface^.w, aSurface^.h);
-    Result.RawX := aSurface^.w;
-    Result.RawY := aSurface^.h;
   finally
     SDL_DestroySurface( aSurface );
   end;
@@ -87,7 +85,7 @@ begin
   glBindTexture(GL_TEXTURE_2D, GLTexture);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GLBlend );
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GLBlend );
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA,
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
     Image.SizeX, Image.SizeY, 0, GL_RGBA, GL_UNSIGNED_BYTE, Image.Data );
   glBindTexture(GL_TEXTURE_2D, 0);
 end;

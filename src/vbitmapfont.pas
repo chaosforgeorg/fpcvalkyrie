@@ -2,7 +2,7 @@
 unit vbitmapfont;
 interface
 
-uses Classes, SysUtils, vtextures, vgltypes, vimage, vnode;
+uses Classes, SysUtils, vtextures, vgltypes, vnode;
 
 type TBitmapFontException = class( Exception );
 
@@ -24,7 +24,6 @@ protected
   procedure Prepare( aCount : DWord );
   procedure GenerateGridCoord( out aTexCoord : TGLRawQTexCoord; aGylphSize : TGLVec2f; aGridX : Byte; aIndex : Byte );
   function GetGLTexture : DWord;
-  function GetImage : TImage;
 public
   FGLGylphSize   : TGLVec2f;
   FGylphSize     : TGLVec2i;
@@ -32,7 +31,6 @@ public
   FTexture       : TTexture; // borrowed; the texture owner outlives the font
   FGylphs        : array of TBitmapFontGylph;
 public
-  property Image       : TImage     read GetImage;
   property GLGylphSize : TGLVec2f   read FGLGylphSize;
   property GylphSize   : TGLVec2i   read FGylphSize;
   property Texture     : TTexture   read FTexture;
@@ -53,7 +51,7 @@ begin
   Prepare( aCount + aShift );
   iGridY     := Ceil( aCount / aGridX );
   FGylphSize.Init( FTexture.Size.X div aGridX, FTexture.Size.Y div iGridY );
-  FGLGylphSize.Init( FTexture.GLSize.X / aGridX, FTexture.GLSize.Y / iGridY );
+  FGLGylphSize.Init( 1 / aGridX, 1 / iGridY );
 
   for iIndex := 0 to aCount - 1 do
   with FGylphs[iIndex+aShift] do
@@ -71,7 +69,7 @@ begin
   FTexture   := aTexture;
   Prepare( aCount + aShift );
   FGylphSize.Init( FTexture.Size.X div 16, FTexture.Size.Y div 16 );
-  FGLGylphSize.Init( FTexture.GLSize.X / 16, FTexture.GLSize.Y / 16 );
+  FGLGylphSize.Init( 1 / 16, 1 / 16 );
 
   for iIndex := 0 to aCount - 1 do
   with FGylphs[iIndex+aShift] do
@@ -105,11 +103,6 @@ end;
 function TBitmapFont.GetGLTexture : DWord;
 begin
   Exit( FTexture.GLTexture )
-end;
-
-function TBitmapFont.GetImage : TImage;
-begin
-  Exit( FTexture.Image )
 end;
 
 destructor TBitmapFont.Destroy;
