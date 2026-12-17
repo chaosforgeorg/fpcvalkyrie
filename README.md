@@ -1,6 +1,6 @@
 # fpcvalkyrie
 FPC Valkyrie library
-Version 0.10.12
+Version 0.10.13
 
 Copyright (c) 2002-2026 Kornel Kisielewicz
 
