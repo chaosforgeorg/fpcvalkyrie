@@ -20,7 +20,6 @@ procedure RegisterKillsClass( L: Plua_State; aKills : TKillTable; const aName : 
 procedure RegisterStatisticsClass( L: Plua_State; aStatistics : TStatistics; const aName : AnsiString = 'stats' );
 procedure RegisterCoordClass( L: Plua_State );
 procedure RegisterAreaClass( L: Plua_State );
-procedure RegisterAreaFull( L: Plua_State; Area : TArea );
 procedure RegisterPointClass( L: Plua_State );
 procedure RegisterRectClass( L: Plua_State );
 
@@ -60,7 +59,7 @@ function LuaStackRef( aL : Plua_State; aIndex : Integer ) : TLuaType;
 
 implementation
 
-uses vluastack, vluaext, vuid, vlua, vrandom;
+uses vluaext, vuid, vlua, vrandom;
 
 function vlua_toflags( L : Plua_State; Index : Integer ): TFlags;
 begin
@@ -384,22 +383,45 @@ end;
 
 // -------- Coord functions ------------------------------------------- //
 
-function lua_coord_new( L: Plua_State): Integer; cdecl;
-var Coord : TCoord2D;
+// Neighbour offsets; CoordCrossOffsets is also published as coord.CROSS.
+const CoordCrossOffsets : array[0..3] of TCoord2D = (
+  ( x :  1; y :  0 ), ( x :  0; y :  1 ), ( x : -1; y :  0 ), ( x :  0; y : -1 )
+  );
+      CoordAroundOffsets : array[0..7] of TCoord2D = (
+  ( x : -1; y : -1 ), ( x :  0; y : -1 ), ( x :  1; y : -1 ), ( x :  1; y :  0 ),
+  ( x :  1; y :  1 ), ( x :  0; y :  1 ), ( x : -1; y :  1 ), ( x : -1; y :  0 )
+  );
+
+// A single argument spreads to both components: coord( 5 ) = ( 5, 5 ).
+function lua_coord_construct( L: Plua_State; aIndex : Integer ) : Integer;
+var iCoord : TCoord2D;
 begin
-  Coord.Create( lua_tointeger_def(L,1,0), lua_tointeger_def(L,2,0) );
-  vlua_pushcoord( L, Coord );
+  iCoord.x := lua_tointeger_def( L, aIndex, 0 );
+  if lua_type( L, aIndex + 1 ) = LUA_TNONE
+    then iCoord.y := iCoord.x
+    else iCoord.y := lua_tointeger_def( L, aIndex + 1, 0 );
+  vlua_pushcoord( L, iCoord );
   Exit(1);
+end;
+
+function lua_coord_new( L: Plua_State): Integer; cdecl;
+begin
+  Exit( lua_coord_construct( L, 1 ) );
 end;
 
 function lua_coord_call( L: Plua_State): Integer; cdecl;
-var Coord : TCoord2D;
 begin
-  Coord.Create( lua_tointeger_def(L,2,0), lua_tointeger_def(L,3,0) );
-  vlua_pushcoord( L, Coord );
-  Exit(1);
+  Exit( lua_coord_construct( L, 2 ) );
 end;
 
+// Arithmetic operand: a coord, or an integer spread to both components.
+function lua_coord_operand( L: Plua_State; aIndex : Integer ) : TCoord2D;
+begin
+  if vlua_iscoord( L, aIndex ) then
+    Exit( PCoord2D( lua_touserdata( L, aIndex ) )^ );
+  Result.x := luaL_checkinteger( L, aIndex );
+  Result.y := Result.x;
+end;
 
 function lua_coord_unm( L: Plua_State): Integer; cdecl;
 var Coord : TCoord2D;
@@ -411,37 +433,25 @@ end;
 
 function lua_coord_add( L: Plua_State): Integer; cdecl;
 begin
-  vlua_pushcoord( L, vlua_tocoord( L, 1 ) + vlua_tocoord( L, 2 ) );
+  vlua_pushcoord( L, lua_coord_operand( L, 1 ) + lua_coord_operand( L, 2 ) );
   Exit(1);
 end;
 
 function lua_coord_sub( L: Plua_State): Integer; cdecl;
 begin
-  vlua_pushcoord( L, vlua_tocoord( L, 1 ) - vlua_tocoord( L, 2 ) );
+  vlua_pushcoord( L, lua_coord_operand( L, 1 ) - lua_coord_operand( L, 2 ) );
   Exit(1);
 end;
 
 function lua_coord_mul( L: Plua_State): Integer; cdecl;
 begin
-  if vlua_iscoord( L, 1 ) then
-    if vlua_iscoord( L, 2 ) then
-      vlua_pushcoord( L, vlua_tocoord( L, 1 ) * vlua_tocoord( L, 2 ) )
-    else
-      vlua_pushcoord( L, vlua_tocoord( L, 1 ) * lua_tointeger( L, 2 ) )
-  else
-    vlua_pushcoord( L, vlua_tocoord( L, 2 ) * lua_tointeger( L, 1 ) );
+  vlua_pushcoord( L, lua_coord_operand( L, 1 ) * lua_coord_operand( L, 2 ) );
   Exit(1);
 end;
 
 function lua_coord_div( L: Plua_State): Integer; cdecl;
 begin
-  if vlua_iscoord( L, 1 ) then
-    if vlua_iscoord( L, 2 ) then
-      vlua_pushcoord( L, vlua_tocoord( L, 1 ) / vlua_tocoord( L, 2 ) )
-    else
-      vlua_pushcoord( L, vlua_tocoord( L, 1 ) / lua_tointeger( L, 2 ) )
-  else
-    vlua_pushcoord( L, vlua_tocoord( L, 2 ) / lua_tointeger( L, 1 ) );
+  vlua_pushcoord( L, lua_coord_operand( L, 1 ) / lua_coord_operand( L, 2 ) );
   Exit(1);
 end;
 
@@ -461,8 +471,10 @@ begin
 end;
 
 function lua_coord_tostring( L: Plua_State): Integer; cdecl;
+var iCoord : TCoord2D;
 begin
-  lua_pushansistring( L, vlua_tocoord( L, 1 ).ToString );
+  iCoord := vlua_tocoord( L, 1 );
+  lua_pushansistring( L, '(' + IntToStr( iCoord.x ) + ',' + IntToStr( iCoord.y ) + ')' );
   Exit(1);
 end;
 
@@ -486,13 +498,13 @@ begin
   Exit(1);
 end;
 
-function lua_coord_distance( L: Plua_State): Integer; cdecl;
+function lua_coord_fast_distance( L: Plua_State): Integer; cdecl;
 begin
   lua_pushinteger( L, Distance( vlua_tocoord( L, 1 ), vlua_tocoord( L, 2 ) ) );
   Exit(1);
 end;
 
-function lua_coord_real_distance( L: Plua_State): Integer; cdecl;
+function lua_coord_distance( L: Plua_State): Integer; cdecl;
 begin
   lua_pushnumber( L, RealDistance( vlua_tocoord( L, 1 ), vlua_tocoord( L, 2 ) ) );
   Exit(1);
@@ -508,121 +520,98 @@ begin
   Exit(1);
 end;
 
-function lua_coord_random_shift( L : PLua_State ) : Integer; cdecl;
-var iRNG   : TRNG;
+// Neighbour iterators yield one reused coord (upvalue 1) to avoid a
+// per-step allocation; callers clone values they keep. Each step is
+// computed from the origin (upvalues 2, 3) and step index (upvalue 4), so
+// changes to the yielded coord in the loop body do not affect iteration.
+function lua_coord_neighbour_step( L: Plua_State; const aOffsets : array of TCoord2D ) : Integer;
+var iIndex : Integer;
     iCoord : PCoord2D;
 begin
-  iRNG := TLuaContext.RequireRNG( L );
-  iCoord := vlua_topcoord( L, 1 );
-  iCoord^.RandomShift( iRNG, lua_tointeger_def( L, 2, 1 ) );
-  Exit(0);
-end;
-
-function lua_coord_random_shifted( L : PLua_State ) : Integer; cdecl;
-var iRNG   : TRNG;
-    iCoord : TCoord2D;
-begin
-  iRNG := TLuaContext.RequireRNG( L );
-  iCoord := vlua_tocoord( L, 1 );
-  iCoord.RandomShift( iRNG, lua_tointeger_def( L, 2, 1 ) );
-  vlua_pushcoord( L, iCoord );
-  Exit(1);
-end;
-
-function lua_coord_cross_coords_closure( L: Plua_State): Integer; cdecl;
-var c   : PCoord2D;
-    idx : Byte;
-begin
-  c    := vlua_topcoord( L, lua_upvalueindex(1) );
-  idx  := lua_tointeger( L, lua_upvalueindex(2) );
-  Inc(Idx);
-  case idx of
-    1 : c^.x -= 1;
-    2 : c^.x += 2;
-    3 : begin c^.x -= 1; c^.y -= 1; end;
-    4 : c^.y += 2;
+  iIndex := lua_tointeger( L, lua_upvalueindex( 4 ) );
+  if iIndex > High( aOffsets ) then
+  begin
+    lua_pushnil( L );
+    Exit(1);
   end;
-  lua_pushinteger( L, Idx );
-  lua_replace( L, lua_upvalueindex(2) );
-  if Idx > 4
-    then lua_pushnil( L )
-    else lua_pushvalue( L, lua_upvalueindex(1) );
+  iCoord    := PCoord2D( lua_touserdata( L, lua_upvalueindex( 1 ) ) );
+  iCoord^.x := lua_tointeger( L, lua_upvalueindex( 2 ) ) + aOffsets[ iIndex ].x;
+  iCoord^.y := lua_tointeger( L, lua_upvalueindex( 3 ) ) + aOffsets[ iIndex ].y;
+  lua_pushinteger( L, iIndex + 1 );
+  lua_replace( L, lua_upvalueindex( 4 ) );
+  lua_pushvalue( L, lua_upvalueindex( 1 ) );
   Exit(1);
 end;
 
-function lua_coord_cross_coords( L: Plua_State): Integer; cdecl;
-var Coord : TCoord2D;
+function lua_coord_push_neighbours( L: Plua_State; aStep : lua_CFunction ) : Integer;
+var iOrigin : TCoord2D;
 begin
-  Coord := vlua_tocoord( L, 1 );
-  vlua_pushcoord( L, Coord );
+  iOrigin := vlua_tocoord( L, 1 );
+  vlua_pushcoord( L, iOrigin );
+  lua_pushinteger( L, iOrigin.x );
+  lua_pushinteger( L, iOrigin.y );
   lua_pushinteger( L, 0 );
-  lua_pushcclosure(L, @lua_coord_cross_coords_closure, 2);
+  lua_pushcclosure( L, aStep, 4 );
   Exit(1);
 end;
 
-function lua_coord_around_coords_closure( L: Plua_State): Integer; cdecl;
-var c   : PCoord2D;
-    idx : Byte;
+function lua_coord_cross_closure( L: Plua_State): Integer; cdecl;
 begin
-  c    := vlua_topcoord( L, lua_upvalueindex(1) );
-  idx  := lua_tointeger( L, lua_upvalueindex(2) );
-  Inc(Idx);
-  case idx of
-    1 : begin c^.x -= 1; c^.y -= 1; end;
-    2 : c^.x += 1;
-    3 : c^.x += 1;
-    4 : c^.y += 1;
-    5 : c^.y += 1;
-    6 : c^.x -= 1;
-    7 : c^.x -= 1;
-    8 : c^.y -= 1;
-  end;
-  lua_pushinteger( L, Idx );
-  lua_replace( L, lua_upvalueindex(2) );
-  if Idx > 8
-    then lua_pushnil( L )
-    else lua_pushvalue( L, lua_upvalueindex(1) );
-  Exit(1);
+  Exit( lua_coord_neighbour_step( L, CoordCrossOffsets ) );
 end;
 
-function lua_coord_around_coords( L: Plua_State): Integer; cdecl;
-var Coord : TCoord2D;
+function lua_coord_cross( L: Plua_State): Integer; cdecl;
 begin
-  Coord := vlua_tocoord( L, 1 );
-  vlua_pushcoord( L, Coord );
-  lua_pushinteger( L, 0 );
-  lua_pushcclosure(L, @lua_coord_around_coords_closure, 2);
-  Exit(1);
+  Exit( lua_coord_push_neighbours( L, @lua_coord_cross_closure ) );
 end;
 
+function lua_coord_around_closure( L: Plua_State): Integer; cdecl;
+begin
+  Exit( lua_coord_neighbour_step( L, CoordAroundOffsets ) );
+end;
 
+function lua_coord_around( L: Plua_State): Integer; cdecl;
+begin
+  Exit( lua_coord_push_neighbours( L, @lua_coord_around_closure ) );
+end;
+
+// Upvalue 1 is the method table; static coord functions are not visible
+// through instances.
 function lua_coord_index( L: Plua_State ): Integer; cdecl;
-var PCoord : PCoord2D;
-    Index  : AnsiString;
+var iCoord : PCoord2D;
+    iKey   : PChar;
+    iLen   : LongWord;
 begin
-  PCoord := vlua_topcoord( L, 1 );
-  Index  := lua_tostring( L, 2 );
-       if Index = 'x' then lua_pushinteger( L, PCoord^.x )
-  else if Index = 'y' then lua_pushinteger( L, PCoord^.y )
-  else
-    begin
-      lua_getglobal( L, 'coord' );
-      lua_pushvalue( L, -2 );
-      lua_rawget( L, -2 );
-    end;
+  iCoord := vlua_topcoord( L, 1 );
+  iLen   := 0;
+  if lua_type( L, 2 ) = LUA_TSTRING then
+  begin
+    iKey := lua_tolstring( L, 2, @iLen );
+    if iLen = 1 then
+      case iKey^ of
+        'x' : begin lua_pushinteger( L, iCoord^.x ); Exit(1); end;
+        'y' : begin lua_pushinteger( L, iCoord^.y ); Exit(1); end;
+      end;
+  end;
+  lua_pushvalue( L, 2 );
+  lua_rawget( L, lua_upvalueindex( 1 ) );
   Exit(1);
 end;
 
 function lua_coord_newindex( L: Plua_State ): Integer; cdecl;
-var PCoord : PCoord2D;
-    Index  : AnsiString;
-    Value  : Integer;
+var iCoord : PCoord2D;
+    iKey   : PChar;
+    iLen   : LongWord;
 begin
-  PCoord := vlua_topcoord( L, 1 );
-  Index  := lua_tostring( L, 2 );
-  Value  := lua_tointeger_def( L, 3, 0 );
-       if Index = 'x' then PCoord^.x := Value
-  else if Index = 'y' then PCoord^.y := Value;
+  iCoord := vlua_topcoord( L, 1 );
+  iLen   := 0;
+  if lua_type( L, 2 ) <> LUA_TSTRING then Exit(0);
+  iKey := lua_tolstring( L, 2, @iLen );
+  if iLen <> 1 then Exit(0);
+  case iKey^ of
+    'x' : iCoord^.x := luaL_checkinteger( L, 3 );
+    'y' : iCoord^.y := luaL_checkinteger( L, 3 );
+  end;
   Exit(0);
 end;
 
@@ -681,72 +670,76 @@ begin
 end;
 
 function lua_area_tostring( L: Plua_State): Integer; cdecl;
+var iArea : TArea;
 begin
-  lua_pushansistring( L, vlua_toarea( L, 1 ).ToString );
+  iArea := vlua_toarea( L, 1 );
+  lua_pushansistring( L, '(' + IntToStr( iArea.A.x ) + ',' + IntToStr( iArea.A.y ) + ')-('
+                           + IntToStr( iArea.B.x ) + ',' + IntToStr( iArea.B.y ) + ')' );
+  Exit(1);
+end;
+
+// Cell iterators yield one reused coord (upvalue 1) to avoid a per-step
+// allocation; callers clone values they keep. Upvalue 2 is the iterated area
+// (borrowed, so changing it in the loop body affects iteration); upvalues 3-4
+// hold the cursor, so changing the yielded coord does not.
+function lua_area_push_iterator( L: Plua_State; aStep : lua_CFunction ) : Integer;
+var iArea : PArea;
+begin
+  iArea := vlua_toparea( L, 1 );
+  vlua_pushcoord( L, iArea^.A );
+  lua_pushvalue( L, 1 );
+  lua_pushinteger( L, iArea^.A.x - 1 );
+  lua_pushinteger( L, iArea^.A.y );
+  lua_pushcclosure( L, aStep, 4 );
+  Exit(1);
+end;
+
+// Advances the cursor row-major and yields it; nil when the area is exhausted
+// (or improper). aEdges skips the interior of each middle row.
+function lua_area_iterator_step( L: Plua_State; aEdges : Boolean ) : Integer; inline;
+var iArea   : PArea;
+    iCursor : TCoord2D;
+begin
+  iArea     := vlua_toparea( L, lua_upvalueindex( 2 ) );
+  iCursor.x := lua_tointeger( L, lua_upvalueindex( 3 ) );
+  iCursor.y := lua_tointeger( L, lua_upvalueindex( 4 ) );
+  if iCursor.y > iArea^.B.y then begin lua_pushnil( L ); Exit(1); end;
+  Inc( iCursor.x );
+  if iCursor.x > iArea^.B.x then
+  begin
+    iCursor.x := iArea^.A.x;
+    Inc( iCursor.y );
+    lua_pushinteger( L, iCursor.y );
+    lua_replace( L, lua_upvalueindex( 4 ) );
+    if iCursor.y > iArea^.B.y then begin lua_pushnil( L ); Exit(1); end;
+  end;
+  if aEdges and ( iCursor.y <> iArea^.A.y ) and ( iCursor.y <> iArea^.B.y ) and ( iCursor.x = iArea^.A.x + 1 ) then
+    iCursor.x := iArea^.B.x;
+  lua_pushinteger( L, iCursor.x );
+  lua_replace( L, lua_upvalueindex( 3 ) );
+  PCoord2D( lua_touserdata( L, lua_upvalueindex( 1 ) ) )^ := iCursor;
+  lua_pushvalue( L, lua_upvalueindex( 1 ) );
   Exit(1);
 end;
 
 function lua_area_coords_closure( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    c    : PCoord2D;
 begin
-  Area := vlua_toparea( L, lua_upvalueindex(1) );
-  c    := vlua_topcoord( L, lua_upvalueindex(2) );
-
-  c^.x := c^.x + 1;
-  if c^.x > Area^.b.x then
-  begin
-    c^.x := Area^.a.x;
-    c^.y := c^.y + 1;
-    if c^.y > Area^.b.y then begin lua_pushnil( L ); Exit(1); end
-  end;
-
-  vlua_pushcoord( L, c^ );
-  Exit(1);
+  Exit( lua_area_iterator_step( L, False ) );
 end;
 
 function lua_area_coords( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    A    : TCoord2D;
 begin
-  Area := vlua_toparea( L, 1 );
-  A := Area^.A;
-  A.X := A.X - 1;
-  vlua_pushcoord( L, A );
-  lua_pushcclosure(L, @lua_area_coords_closure, 2);
-  Exit(1);
+  Exit( lua_area_push_iterator( L, @lua_area_coords_closure ) );
 end;
 
 function lua_area_edges_closure( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    c    : PCoord2D;
 begin
-  Area := vlua_toparea( L, lua_upvalueindex(1) );
-  c    := vlua_topcoord( L, lua_upvalueindex(2) );
-
-  c^.x := c^.x + 1;
-  if c^.x > Area^.b.x then
-  begin
-    c^.x := Area^.a.x;
-    c^.y := c^.y + 1;
-    if c^.y > Area^.b.y then begin lua_pushnil( L ); Exit(1); end
-  end;
-  if (c^.y <> Area^.a.y) and (c^.y <> Area^.b.y) and (c^.x = Area^.a.x + 1) then c^.x := Area^.b.x;
-
-  vlua_pushcoord( L, c^ );
-  Exit(1);
+  Exit( lua_area_iterator_step( L, True ) );
 end;
 
 function lua_area_edges( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-    A    : TCoord2D;
 begin
-  Area := vlua_toparea( L, 1 );
-  A := Area^.A;
-  A.X := A.X - 1;
-  vlua_pushcoord( L, A );
-  lua_pushcclosure(L, @lua_area_edges_closure, 2);
-  Exit(1);
+  Exit( lua_area_push_iterator( L, @lua_area_edges_closure ) );
 end;
 
 function lua_area_corners_closure( L: Plua_State): Integer; cdecl;
@@ -810,69 +803,63 @@ begin
   Exit(1);
 end;
 
-function lua_area_shrink( L: Plua_State): Integer; cdecl;
-var iArea   : PArea;
+// Shrink/expand amount at aIndex: a coord, ( x, y ), or one integer for both
+// axes (default 1).
+function lua_area_amount( L: Plua_State; aIndex : Integer ) : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then iArea^.Shrink( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) )
-    else iArea^.Shrink( lua_tointeger_def( L, 2, 1 ) );
+  if vlua_iscoord( L, aIndex ) then
+    Exit( PCoord2D( lua_touserdata( L, aIndex ) )^ );
+  Result.x := luaL_optinteger( L, aIndex, 1 );
+  Result.y := luaL_optinteger( L, aIndex + 1, Result.x );
+end;
+
+function lua_area_shrink( L: Plua_State): Integer; cdecl;
+var iAmount : TCoord2D;
+begin
+  iAmount := lua_area_amount( L, 2 );
+  vlua_toparea( L, 1 )^.Shrink( iAmount.x, iAmount.y );
   Exit(0);
 end;
 
 function lua_area_shrinked( L: Plua_State): Integer; cdecl;
-var iArea   : PArea;
+var iAmount : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then vlua_pusharea( L, iArea^.Shrinked( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) ) )
-    else vlua_pusharea( L, iArea^.Shrinked( lua_tointeger_def( L, 2, 1 ) ) );
+  iAmount := lua_area_amount( L, 2 );
+  vlua_pusharea( L, vlua_toparea( L, 1 )^.Shrinked( iAmount.x, iAmount.y ) );
   Exit(1);
 end;
 
 function lua_area_expand( L: Plua_State): Integer; cdecl;
-var iArea   : PArea;
+var iAmount : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then iArea^.Expand( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) )
-    else iArea^.Expand( lua_tointeger_def( L, 2, 1 ) );
+  iAmount := lua_area_amount( L, 2 );
+  vlua_toparea( L, 1 )^.Expand( iAmount.x, iAmount.y );
   Exit(0);
 end;
 
 function lua_area_expanded( L: Plua_State): Integer; cdecl;
-var iArea : PArea;
+var iAmount : TCoord2D;
 begin
-  iArea   := vlua_toparea( L, 1 );
-  if lua_isnumber( L, 3 )
-    then vlua_pusharea( L, iArea^.Expanded( lua_tointeger_def( L, 2, 1 ), lua_tointeger( L, 3 ) ) )
-    else vlua_pusharea( L, iArea^.Expanded( lua_tointeger_def( L, 2, 1 ) ) );
+  iAmount := lua_area_amount( L, 2 );
+  vlua_pusharea( L, vlua_toparea( L, 1 )^.Expanded( iAmount.x, iAmount.y ) );
   Exit(1);
 end;
 
+// Clamps each corner of argument 1 into argument 2.
 function lua_area_clamp( L: Plua_State): Integer; cdecl;
-var Area : PArea;
+var iArea : PArea;
 begin
-  Area := vlua_toparea( L, 1 );
-  vlua_toparea( L, 2 )^.Clamp( Area^ );
+  iArea := vlua_toparea( L, 1 );
+  vlua_toparea( L, 2 )^.Clamp( iArea^ );
   Exit(0);
 end;
 
 function lua_area_clamped( L: Plua_State): Integer; cdecl;
-var Area : PArea;
+var iArea : PArea;
 begin
-  Area := vlua_toparea( L, 1 );
-  vlua_pusharea( L, Area^.Clamped( vlua_toparea( L, 2 )^ ) );
+  iArea := vlua_toparea( L, 1 );
+  vlua_pusharea( L, vlua_toparea( L, 2 )^.Clamped( iArea^ ) );
   Exit(1);
-end;
-
-function lua_area_fix( L: Plua_State): Integer; cdecl;
-var Area : PArea;
-begin
-  Area := vlua_toparea( L, 1 );
-  if Area^.a.x > Area^.b.x then Area^.a.x := Area^.b.x;
-  if Area^.a.y > Area^.b.y then Area^.a.y := Area^.b.y;
-  Exit(0);
 end;
 
 function lua_area_proper( L: Plua_State): Integer; cdecl;
@@ -887,28 +874,28 @@ function lua_area_dim( L: Plua_State): Integer; cdecl;
 var Area : PArea;
 begin
   Area := vlua_toparea( L, 1 );
-  vlua_pushcoord( L, Area^.b - Area^.a + UnitCoord2D );
+  vlua_pushcoord( L, Area^.Dim );
   Exit(1);
 end;
 
+// Number of cells; 0 for an improper area.
 function lua_area_size( L: Plua_State): Integer; cdecl;
-var Area : PArea;
+var iDim : TCoord2D;
 begin
-  Area := vlua_toparea( L, 1 );
-  lua_pushinteger( L, Area^.EnclosedArea );
+  iDim := vlua_toparea( L, 1 )^.Dim;
+  if ( iDim.x <= 0 ) or ( iDim.y <= 0 )
+    then lua_pushinteger( L, 0 )
+    else lua_pushinteger( L, iDim.x * iDim.y );
   Exit(1);
 end;
 
 function lua_area_around( L: Plua_State): Integer; cdecl;
-var Where  : TCoord2D;
-    Amount : Integer;
+var iWhere  : TCoord2D;
+    iRadius : Integer;
 begin
-  Where  := vlua_tocoord( L, 1 );
-  Amount := lua_tointeger_def( L, 2, 1 );
-  vlua_pusharea( L, NewArea( Where, Amount ) );
-
-  // TODO: CLAMP?
-
+  iWhere  := vlua_tocoord( L, 1 );
+  iRadius := luaL_optinteger( L, 2, 1 );
+  vlua_pusharea( L, NewArea( iWhere.x - iRadius, iWhere.y - iRadius, iWhere.x + iRadius, iWhere.y + iRadius ) );
   Exit(1);
 end;
 
@@ -957,33 +944,43 @@ begin
   Exit(1);
 end;
 
+// Upvalue 1 is the method table; static area functions are not visible
+// through instances.
 function lua_area_index( L: Plua_State ): Integer; cdecl;
-var Area  : PArea;
-    Index : AnsiString;
+var iArea : PArea;
+    iKey  : PChar;
+    iLen  : LongWord;
 begin
-  Area  := vlua_toparea( L, 1 );
-  Index := lua_tostring( L, 2 );
-       if Index = 'a' then vlua_pushcoord( L, Area^.a )
-  else if Index = 'b' then vlua_pushcoord( L, Area^.b )
-  else
-    begin
-      lua_getglobal( L, 'area' );
-      lua_pushvalue( L, -2 );
-      lua_rawget( L, -2 );
-    end;
+  iArea := vlua_toparea( L, 1 );
+  iLen  := 0;
+  if lua_type( L, 2 ) = LUA_TSTRING then
+  begin
+    iKey := lua_tolstring( L, 2, @iLen );
+    if iLen = 1 then
+      case iKey^ of
+        'a' : begin vlua_pushcoord( L, iArea^.A ); Exit(1); end;
+        'b' : begin vlua_pushcoord( L, iArea^.B ); Exit(1); end;
+      end;
+  end;
+  lua_pushvalue( L, 2 );
+  lua_rawget( L, lua_upvalueindex( 1 ) );
   Exit(1);
 end;
 
 function lua_area_newindex( L: Plua_State ): Integer; cdecl;
-var Area  : PArea;
-    Index : AnsiString;
-    Value : TCoord2D;
+var iArea : PArea;
+    iKey  : PChar;
+    iLen  : LongWord;
 begin
-  Area  := vlua_toparea( L, 1 );
-  Index := lua_tostring( L, 2 );
-  Value := vlua_tocoord( L, 3 );
-       if Index = 'a' then Area^.a := Value
-  else if Index = 'b' then Area^.b := Value;
+  iArea := vlua_toparea( L, 1 );
+  iLen  := 0;
+  if lua_type( L, 2 ) <> LUA_TSTRING then Exit(0);
+  iKey := lua_tolstring( L, 2, @iLen );
+  if iLen <> 1 then Exit(0);
+  case iKey^ of
+    'a' : iArea^.A := vlua_tocoord( L, 3 );
+    'b' : iArea^.B := vlua_tocoord( L, 3 );
+  end;
   Exit(0);
 end;
 
@@ -1659,19 +1656,23 @@ end;
 
 // -------- Kills table functions ------------------------------------ //
 
-var GKills : TKillTable;
+// The kills natives carry their table as upvalue 1.
+function LuaKills( L : Plua_State ) : TKillTable; inline;
+begin
+  Result := TKillTable( lua_touserdata( L, lua_upvalueindex( 1 ) ) );
+end;
 
 function lua_kills_get( L: Plua_State ): Integer; cdecl;
 begin
   if lua_type( L, 2 ) = LUA_TSTRING
-    then lua_pushinteger( L, GKills.Get( lua_tostring( L, 1 ), lua_tostring( L, 2 ) ) )
-    else lua_pushinteger( L, GKills.Get( lua_tostring( L, 1 ) ) );
+    then lua_pushinteger( L, LuaKills( L ).Get( lua_tostring( L, 1 ), lua_tostring( L, 2 ) ) )
+    else lua_pushinteger( L, LuaKills( L ).Get( lua_tostring( L, 1 ) ) );
   Result := 1;
 end;
 
 function lua_kills_get_type( L: Plua_State ): Integer; cdecl;
 begin
-  lua_pushinteger( L, GKills.GetType( lua_tostring( L, 1 ) ) );
+  lua_pushinteger( L, LuaKills( L ).GetType( lua_tostring( L, 1 ) ) );
   Result := 1;
 end;
 
@@ -1679,86 +1680,93 @@ function lua_kills_index( L: Plua_State ): Integer; cdecl;
 var Index  : AnsiString;
 begin
   Index  := lua_tostring( L, 2 );
-       if Index = 'count'                   then lua_pushinteger( L, GKills.Count )
-  else if Index = 'max_count'               then lua_pushinteger( L, GKills.MaxCount )
-  else if Index = 'this_turn'               then lua_pushinteger( L, GKills.ThisTurn )
-  else if Index = 'best_turn'               then lua_pushinteger( L, GKills.BestTurn )
-  else if Index = 'cur_sequence'            then lua_pushinteger( L, GKills.CurrentSequence )
-  else if Index = 'best_sequence'           then lua_pushinteger( L, GKills.BestSequence )
-  else if Index = 'best_sequence_length'    then lua_pushinteger( L, GKills.BestSequenceLength )
-  else if Index = 'no_damage_sequence'      then lua_pushinteger( L, GKills.NoDamageSequence )
-  else if Index = 'best_no_damage_sequence' then lua_pushinteger( L, GKills.BestNoDamageSequence )
+       if Index = 'count'                   then lua_pushinteger( L, LuaKills( L ).Count )
+  else if Index = 'max_count'               then lua_pushinteger( L, LuaKills( L ).MaxCount )
+  else if Index = 'this_turn'               then lua_pushinteger( L, LuaKills( L ).ThisTurn )
+  else if Index = 'best_turn'               then lua_pushinteger( L, LuaKills( L ).BestTurn )
+  else if Index = 'cur_sequence'            then lua_pushinteger( L, LuaKills( L ).CurrentSequence )
+  else if Index = 'best_sequence'           then lua_pushinteger( L, LuaKills( L ).BestSequence )
+  else if Index = 'best_sequence_length'    then lua_pushinteger( L, LuaKills( L ).BestSequenceLength )
+  else if Index = 'no_damage_sequence'      then lua_pushinteger( L, LuaKills( L ).NoDamageSequence )
+  else if Index = 'best_no_damage_sequence' then lua_pushinteger( L, LuaKills( L ).BestNoDamageSequence )
   else luaL_error( L,'Unknown kills table field: %s', PChar(Index) );
   Exit(1);
 end;
 
 // -------- Stats table functions ------------------------------------ //
 
-var GStatistics : TStatistics;
+// The stats natives carry their table as upvalue 1.
+function LuaStatistics( L : Plua_State ) : TStatistics; inline;
+begin
+  Result := TStatistics( lua_touserdata( L, lua_upvalueindex( 1 ) ) );
+end;
 
 function lua_stats_get( L: Plua_State ): Integer; cdecl;
 begin
-  lua_pushinteger( L, GStatistics.GetValue( lua_tostring( L, 1 ) ) );
+  lua_pushinteger( L, LuaStatistics( L ).GetValue( lua_tostring( L, 1 ) ) );
   Result := 1;
 end;
 
 function lua_stats_set( L: Plua_State ): Integer; cdecl;
 begin
-  GStatistics.SetValue( lua_tostring( L, 1 ), lua_tointeger( L, 2 ) );
+  LuaStatistics( L ).SetValue( lua_tostring( L, 1 ), lua_tointeger( L, 2 ) );
   Result := 0;
 end;
 
 function lua_stats_inc( L: Plua_State ): Integer; cdecl;
 begin
-  GStatistics.Inc( lua_tostring( L, 1 ), luaL_optint( L, 2, 1 ) );
+  LuaStatistics( L ).Inc( lua_tostring( L, 1 ), luaL_optint( L, 2, 1 ) );
   Result := 0;
 end;
 
 function lua_stats_max( L: Plua_State ): Integer; cdecl;
 begin
-  GStatistics.Max( lua_tostring( L, 1 ), lua_tointeger( L, 2 ) );
+  LuaStatistics( L ).Max( lua_tostring( L, 1 ), lua_tointeger( L, 2 ) );
   Result := 0;
 end;
 
 function lua_stats_index( L: Plua_State ): Integer; cdecl;
 begin
-  lua_pushinteger( L, GStatistics.GetValue( lua_tostring( L, 2 ) ) );
+  lua_pushinteger( L, LuaStatistics( L ).GetValue( lua_tostring( L, 2 ) ) );
   Result := 1;
 end;
 
 function lua_stats_newindex( L: Plua_State ): Integer; cdecl;
 begin
-  GStatistics.SetValue( lua_tostring( L, 2 ), lua_tointeger( L, 3 ) );
+  LuaStatistics( L ).SetValue( lua_tostring( L, 2 ), lua_tointeger( L, 3 ) );
   Result := 0;
 end;
 
 // -------- Registration tables and functions ------------------------- //
 
-const coordlib_f : array[0..13] of luaL_Reg = (
+// Static coord namespace: constructors and library functions.
+const coordlib_sf : array[0..6] of luaL_Reg = (
   ( name : 'new';            func : @lua_coord_new; ),
-  ( name : 'get';            func : @lua_coord_get; ),
-  ( name : 'abs';            func : @lua_coord_abs; ),
-  ( name : 'sign';           func : @lua_coord_sign; ),
-  ( name : 'clone';          func : @lua_coord_clone; ),
-  ( name : 'distance';       func : @lua_coord_distance; ),
-  ( name : 'real_distance';  func : @lua_coord_real_distance; ),
   ( name : 'random';         func : @lua_coord_random; ),
-  ( name : 'random_shift';   func : @lua_coord_random_shift; ),
-  ( name : 'random_shifted'; func : @lua_coord_random_shifted; ),
-  ( name : 'tostring';       func : @lua_coord_tostring; ),
-  ( name : 'cross_coords';   func : @lua_coord_cross_coords; ),
-  ( name : 'around_coords';  func : @lua_coord_around_coords; ),
+  ( name : 'fast_distance';  func : @lua_coord_fast_distance; ),
+  ( name : 'distance';       func : @lua_coord_distance; ),
+  ( name : 'cross';          func : @lua_coord_cross; ),
+  ( name : 'around';         func : @lua_coord_around; ),
   ( name : nil;              func : nil; )
   );
 
-const coordlib_m : array[0..9] of luaL_Reg = (
+// Instance methods: core coord operations.
+const coordlib_f : array[0..5] of luaL_Reg = (
+  ( name : 'clone';          func : @lua_coord_clone; ),
+  ( name : 'get';            func : @lua_coord_get; ),
+  ( name : 'abs';            func : @lua_coord_abs; ),
+  ( name : 'sign';           func : @lua_coord_sign; ),
+  ( name : 'tostring';       func : @lua_coord_tostring; ),
+  ( name : nil;              func : nil; )
+  );
+
+const coordlib_m : array[0..8] of luaL_Reg = (
   ( name : '__add';      func : @lua_coord_add; ),
   ( name : '__sub';      func : @lua_coord_sub; ),
   ( name : '__unm';      func : @lua_coord_unm; ),
   ( name : '__mul';      func : @lua_coord_mul; ),
   ( name : '__div';      func : @lua_coord_div; ),
   ( name : '__eq';       func : @lua_coord_eq; ),
-  ( name : '__index';    func : @lua_coord_index; ),
   ( name : '__newindex'; func : @lua_coord_newindex; ),
   ( name : '__tostring'; func : @lua_coord_tostring; ),
   ( name : nil;          func : nil; )
@@ -1769,8 +1777,15 @@ const coordlib_sm : array[0..1] of luaL_Reg = (
   ( name : nil;          func : nil; )
   );
 
-const arealib_f : array[0..25] of luaL_Reg = (
+// Static area namespace: constructors.
+const arealib_sf : array[0..2] of luaL_Reg = (
   ( name : 'new';            func : @lua_area_new; ),
+  ( name : 'around';         func : @lua_area_around; ),
+  ( name : nil;              func : nil; )
+  );
+
+// Instance methods.
+const arealib_f : array[0..22] of luaL_Reg = (
   ( name : 'get';            func : @lua_area_get; ),
   ( name : 'clone';          func : @lua_area_clone; ),
   ( name : 'tostring';       func : @lua_area_tostring; ),
@@ -1780,11 +1795,9 @@ const arealib_f : array[0..25] of luaL_Reg = (
   ( name : 'expanded';       func : @lua_area_expanded; ),
   ( name : 'clamp';          func : @lua_area_clamp; ),
   ( name : 'clamped';        func : @lua_area_clamped; ),
-  ( name : 'fix';            func : @lua_area_fix; ),
   ( name : 'proper';         func : @lua_area_proper; ),
   ( name : 'dim';            func : @lua_area_dim; ),
   ( name : 'size';           func : @lua_area_size; ),
-  ( name : 'around';         func : @lua_area_around; ),
   ( name : 'clamp_coord';    func : @lua_area_clamp_coord; ),
   ( name : 'contains';       func : @lua_area_contains; ),
   ( name : 'is_edge';        func : @lua_area_is_edge; ),
@@ -1801,9 +1814,8 @@ const arealib_f : array[0..25] of luaL_Reg = (
   ( name : nil;              func : nil; )
   );
 
-const arealib_m : array[0..5] of luaL_Reg = (
+const arealib_m : array[0..4] of luaL_Reg = (
   ( name : '__eq';       func : @lua_area_eq; ),
-  ( name : '__index';    func : @lua_area_index; ),
   ( name : '__newindex'; func : @lua_area_newindex; ),
   ( name : '__tostring'; func : @lua_area_tostring; ),
   ( name : '__call';     func : @lua_area_coords; ),
@@ -1954,16 +1966,30 @@ begin
 end;
 
 procedure RegisterCoordClass( L: Plua_State );
+var iIndex : Integer;
 begin
   vlua_newmetatable( L, VALKYRIE_COORD );
   luaL_register( L, nil, coordlib_m );
-  luaL_register( L, 'coord', coordlib_f );
+  lua_createtable( L, 0, High( coordlib_f ) );
+  luaL_register( L, nil, coordlib_f );
+  lua_pushcclosure( L, @lua_coord_index, 1 );
+  lua_setfield( L, -2, '__index' );
+  luaL_register( L, 'coord', coordlib_sf );
 
   vlua_pushcoord( L, ZeroCoord2D );
   lua_setfield( L, -2, 'ZERO' );
 
   vlua_pushcoord( L, UnitCoord2D );
   lua_setfield( L, -2, 'UNIT' );
+
+  lua_createtable( L, Length( CoordCrossOffsets ), 0 );
+  for iIndex := 0 to High( CoordCrossOffsets ) do
+  begin
+    vlua_pushcoord( L, CoordCrossOffsets[ iIndex ] );
+    lua_rawseti( L, -2, iIndex + 1 );
+  end;
+  lua_setfield( L, -2, 'CROSS' );
+
   lua_createtable( L, 0, 0 );
   luaL_register( L, nil, coordlib_sm );
   lua_setmetatable( L, -2 );
@@ -1974,22 +2000,16 @@ procedure RegisterAreaClass( L: Plua_State );
 begin
   vlua_newmetatable( L, VALKYRIE_AREA );
   luaL_register( L, nil, arealib_m );
-  luaL_register( L, 'area', arealib_f );
+  lua_createtable( L, 0, High( arealib_f ) );
+  luaL_register( L, nil, arealib_f );
+  lua_pushcclosure( L, @lua_area_index, 1 );
+  lua_setfield( L, -2, '__index' );
+  luaL_register( L, 'area', arealib_sf );
 
   lua_createtable( L, 0, 0 );
   luaL_register( L, nil, arealib_sm );
   lua_setmetatable( L, -2 );
   lua_pop( L, 2 );
-end;
-
-procedure RegisterAreaFull(L: Plua_State; Area: TArea);
-begin
-  lua_getglobal( L, 'area' );
-  vlua_pusharea( L, Area );
-  lua_setfield( L, -2, 'FULL' );
-  vlua_pusharea( L, Area.Shrinked() );
-  lua_setfield( L, -2, 'FULL_SHRINKED' );
-  lua_pop( L, 1 );
 end;
 
 procedure RegisterPointClass(L: Plua_State);
@@ -2016,24 +2036,26 @@ end;
 
 procedure RegisterKillsClass(L: Plua_State; aKills: TKillTable; const aName : AnsiString = 'kills' );
 begin
-  GKills := aKills;
   lua_pushansistring( L, aName );
   lua_createtable( L, 0, 2 );
-  luaL_register( L, nil, killslib_f );
+  lua_pushlightuserdata( L, aKills );
+  luaL_openlib( L, nil, killslib_f, 1 );
   lua_createtable( L, 0, 2 );
-  luaL_register( L, nil, killslib_m );
+  lua_pushlightuserdata( L, aKills );
+  luaL_openlib( L, nil, killslib_m, 1 );
   lua_setmetatable( L, -2 );
   lua_rawset_global( L );
 end;
 
 procedure RegisterStatisticsClass(L: Plua_State; aStatistics: TStatistics; const aName: AnsiString);
 begin
-  GStatistics := aStatistics;
   lua_pushansistring( L, aName );
   lua_createtable( L, 0, 2 );
-  luaL_register( L, nil, statslib_f );
+  lua_pushlightuserdata( L, aStatistics );
+  luaL_openlib( L, nil, statslib_f, 1 );
   lua_createtable( L, 0, 2 );
-  luaL_register( L, nil, statslib_m );
+  lua_pushlightuserdata( L, aStatistics );
+  luaL_openlib( L, nil, statslib_m, 1 );
   lua_setmetatable( L, -2 );
   lua_rawset_global( L );
 end;

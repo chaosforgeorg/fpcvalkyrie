@@ -1,7 +1,7 @@
 {$INCLUDE valkyrie.inc}
 unit vglconsole;
 interface
-uses Classes, SysUtils, vgltypes, viotypes, vioconsole, vglprogram, vbitmapfont;
+uses Classes, SysUtils, vgltypes, viotypes, vioconsole, vglprogram, vbitmapfont, vtextures;
 
 type TGLCell = packed record
   fgcolor : Cardinal;
@@ -26,6 +26,9 @@ type TGLConsoleRenderer = class( TIOConsoleRenderer )
   procedure Clear; override;
   procedure ClearRect(x1,y1,x2,y2 : Integer; aBackColor : TIOColor = 0 ); override;
   procedure Resize( aNewSizeX, aNewSizeY, aLineSpace : DWord );
+  // Largest scale up to aWanted at which aCells glyphs of aGlyph pixels fit
+  // in aArea; at least 1. An unknown glyph or cell size keeps aWanted.
+  class function FitScale( aWanted : Integer; const aCells, aGlyph, aArea : TIOPoint ) : Integer;
   function MaxScaleForDevice( const aMinimumSize : TIOPoint ) : Integer;
   function FitToDevice( const aMinimumSize : TIOPoint;
     aRequestedScale : Integer ) : Integer;
@@ -43,7 +46,7 @@ private
   function MakeColor( aColor : TIOColor ) : TIOColor;
 private
   FDriver       : TIODriver; // borrowed; IO destroys the renderer before its driver
-  FOwnTextures  : Boolean;
+  FTextures     : TTextureManager; // owns the font texture loaded from a file, else nil
   FFont         : TBitmapFont;
   FCurVisible   : Boolean;
   FLineSpace    : DWord;
@@ -74,7 +77,7 @@ end;
 
 implementation
 
-uses dateutils, vgl3library, vmath, vutil, vcolor, vtextures;
+uses dateutils, vgl3library, vmath, vutil, vcolor, vimage, vglimage;
 
 var EmptyTexCoord  : TGLRawQTexCoord;
 
@@ -229,29 +232,22 @@ begin
   FDriver := aDriver;
   inherited Create( aSizeX, aSizeY, aReqCapabilities );
   Initialize( aFont, aLineSpace );
-  FOwnTextures  := False;
   FGlyphStretch := False;
 end;
 
 constructor TGLConsoleRenderer.Create( aDriver : TIODriver; aFont : AnsiString; aFontGridX, aFontCount, aFontShift, aSizeX, aSizeY : DWord; aLineSpace : DWord; aReqCapabilities : TIOConsoleCapSet ) ;
-var iTextureID : TTextureID;
+var iImage   : TImage;
+    iTexture : TTexture;
 begin
   FDriver := aDriver;
   inherited Create( aSizeX, aSizeY, aReqCapabilities );
-  FOwnTextures  := False;
   FGlyphStretch := False;
-  if not TTextureManager.Initialized then
-  begin
-    FOwnTextures  := True;
-    TTextureManager.Create();
-  end;
-  with TTextureManager.Get() do
-  begin
-    iTextureID := AddFile( aFont, BlendDefault );
-    Texture[ iTextureID ].Image.SubstituteColor( ColorBlack, ColorZero );
-    Texture[ iTextureID ].Upload;
-  end;
-  Initialize( TBitmapFont.CreateFromGrid( iTextureID, aFontGridX, aFontCount, aFontShift ), aLineSpace );
+  FTextures := TTextureManager.Create;
+  iImage    := LoadImage( aFont );
+  iImage.SubstituteColor( ColorBlack, ColorZero );
+  iTexture  := FTextures[ FTextures.AddImage( aFont, iImage ) ];
+  iTexture.Upload( False );
+  Initialize( TBitmapFont.CreateFromGrid( iTexture, aFontGridX, aFontCount, aFontShift ), aLineSpace );
 end;
 
 procedure TGLConsoleRenderer.OutputChar ( x, y : Integer; aColor : TIOColor; aChar : char ) ;
@@ -331,16 +327,11 @@ begin
 end;
 
 procedure TGLConsoleRenderer.SetCursorType ( aType : TIOCursorType ) ;
-var iChar : Char;
+const CursorChars : array[TIOCursorType] of Char = ( '_', #220, #219 );
 begin
   if not (VIO_CON_CURSOR in FCapabilities) then Exit;
   FCurVisible := True;
-  case aType of
-     VIO_CURSOR_SMALL : iChar := '_';
-     VIO_CURSOR_HALF  : iChar := #220;
-     VIO_CURSOR_BLOCK : iChar := #219;
-  end;
-  FCGlyph := Ord( iChar );
+  FCGlyph := Ord( CursorChars[aType] );
   inherited SetCursorType( aType );
 end;
 
@@ -406,8 +397,8 @@ begin
   if FBSupport then
     SetLength( FBColor, iSize );
 
-  SetCursorType( VIO_CURSOR_SMALL );
-  MoveCursor( 1, 1 );
+  // The cursor keeps its type and visibility; its position is clamped.
+  MoveCursor( FCursorX + 1, FCursorY + 1 );
   Clear;
 
   iRect   := GetDeviceArea();
@@ -454,21 +445,27 @@ begin
 
 end;
 
+class function TGLConsoleRenderer.FitScale( aWanted : Integer;
+  const aCells, aGlyph, aArea : TIOPoint ) : Integer;
+begin
+  Result := aWanted;
+  if ( aCells.X >= 1 ) and ( aCells.Y >= 1 ) and ( aGlyph.X >= 1 ) and ( aGlyph.Y >= 1 ) then
+  begin
+    if aArea.X div ( aGlyph.X * aCells.X ) < Result then Result := aArea.X div ( aGlyph.X * aCells.X );
+    if aArea.Y div ( aGlyph.Y * aCells.Y ) < Result then Result := aArea.Y div ( aGlyph.Y * aCells.Y );
+  end;
+  if Result < 1 then Result := 1;
+end;
+
 function TGLConsoleRenderer.MaxScaleForDevice(
   const aMinimumSize : TIOPoint ) : Integer;
-var iWidthScale  : Integer;
-    iHeightScale : Integer;
 begin
   if ( aMinimumSize.X < 1 ) or ( aMinimumSize.Y < 1 ) or
      ( FFont.GylphSize.X < 1 ) or
      ( FFont.GylphSize.Y + FLineSpace < 1 ) then Exit( 1 );
-  iWidthScale := FDriver.GetSizeX div
-    ( FFont.GylphSize.X * aMinimumSize.X );
-  iHeightScale := FDriver.GetSizeY div
-    ( ( FFont.GylphSize.Y + FLineSpace ) * aMinimumSize.Y );
-  Result := iWidthScale;
-  if iHeightScale < Result then Result := iHeightScale;
-  if Result < 1 then Result := 1;
+  Exit( FitScale( MaxInt, aMinimumSize,
+    Point( FFont.GylphSize.X, FFont.GylphSize.Y + FLineSpace ),
+    Point( FDriver.GetSizeX, FDriver.GetSizeY ) ) );
 end;
 
 function TGLConsoleRenderer.FitToDevice( const aMinimumSize : TIOPoint;
@@ -476,13 +473,17 @@ function TGLConsoleRenderer.FitToDevice( const aMinimumSize : TIOPoint;
 var iMaximum : Integer;
 begin
   iMaximum := MaxScaleForDevice( aMinimumSize );
+  // Automatic on a window follows its display, so resizing the
+  // window keeps the scale until it no longer fits.
+  if ( aRequestedScale < 1 ) and ( FDriver is TIOWindowDriver ) then
+    aRequestedScale := FitScale( MaxInt, aMinimumSize,
+      Point( FFont.GylphSize.X, FFont.GylphSize.Y + FLineSpace ), TIOWindowDriver( FDriver ).DisplaySize );
   if aRequestedScale < 1
     then Result := iMaximum
     else if aRequestedScale > iMaximum
       then Result := iMaximum
       else Result := aRequestedScale;
   FScale := Result;
-  glViewport( 0, 0, FDriver.GetSizeX, FDriver.GetSizeY );
   Resize(
     FDriver.GetSizeX div ( FFont.GylphSize.X * FScale ),
     FDriver.GetSizeY div ( ( FFont.GylphSize.Y + FLineSpace ) * FScale ),
@@ -532,7 +533,7 @@ begin
   glDeleteVertexArrays(1, @FTriangleVAO);
   FreeAndNil( FFont );
   FreeAndNil( FProgram );
-  if FOwnTextures then TTextureManager.Get().Free;
+  FreeAndNil( FTextures );
   inherited Destroy;
 end;
 

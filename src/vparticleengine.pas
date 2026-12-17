@@ -16,7 +16,7 @@ type
   );
   TParticleFlags = set of TParticleFlag;
 
-  TParticle = packed record
+  TParticle = record
     Position       : TVec3f;
     Origin         : TVec3f;
     Velocity       : TVec3f;
@@ -51,7 +51,7 @@ type
   TEmitterFlags = set of TEmitterFlag;
 
   PParticleEmitterData = ^TParticleEmitterData;
-  TParticleEmitterData = packed record
+  TParticleEmitterData = record
     Flags           : TEmitterFlags;
     Shape           : TEmitterShape;
     ShapeParams     : TVec3f;
@@ -79,7 +79,7 @@ type
     BurstCount      : Word;
   end;
 
-  TParticleEmitter = packed record
+  TParticleEmitter = record
     Used          : Boolean;
     Active        : Boolean;
     HasBurst      : Boolean;
@@ -247,10 +247,10 @@ function TParticleEngine.RandomPointInShape( const aPos : TVec3f; aData : PParti
 var iAngle, iRadius : Single;
     iBase : TVec3f;
 begin
-  iBase := aPos + aData^.PositionOffset;
+  iBase  := aPos + aData^.PositionOffset;
+  Result := iBase;
   case aData^.Shape of
-    ES_POINT:
-      Result := iBase;
+    ES_POINT: ;
     ES_SPHERE:
     begin
       iAngle := FRNG.RFloat * 2 * PI;

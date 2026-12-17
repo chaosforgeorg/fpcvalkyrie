@@ -21,16 +21,6 @@ type TIOGylph = packed object
   procedure Init( aASCII : Char; aColor : TIOColor );
 end;
 
-type TIODisplayMode = record
-   Index   : Integer;
-   Width   : Integer;
-   Height  : Integer;
-   Refresh : Integer;
-   Name    : AnsiString;
- end;
-
-type TIODisplayModeArray = specialize TGArray< TIODisplayMode >;
-
 type TIOTerminateEventHandler = function : Boolean of object;
 type TIOInterrupt = function( aEvent : TIOEvent ) : Boolean of object;
 type TIOInterrupts = array[0..IOKeyCodeMax] of TIOInterrupt;
@@ -64,11 +54,67 @@ type TIODriver = class( TVObject )
 protected
   FOnQuit        : TIOInterrupt;
   FInterrupts    : TIOInterrupts;
-  FDisplayModes  : TIODisplayModeArray;
   FFakeClipboard : Ansistring;
 public
   property OnQuitEvent  : TIOInterrupt        write FOnQuit;
-  property DisplayModes : TIODisplayModeArray read  FDisplayModes default nil;
+end;
+
+// Saved settings and game limits for creating the window.
+type TIOWindowSetup = record
+  Fullscreen    : Boolean;
+  WindowSize    : TIOPoint; // logical; zero = default size
+  MinimumPixels : TIOPoint;
+  Resizable     : Boolean;
+end;
+
+// Display choices from the command line, fixed for the process. Each one
+// overrides the saved setting for this session only.
+type TIOLaunchOptions = record
+  Console    : Boolean; // --console
+  Graphics   : Boolean; // --graphics
+  Fullscreen : Boolean; // --fullscreen
+  Windowed   : Boolean; // --windowed
+  function GraphicsMode( aSetting : Boolean ) : Boolean;
+  function FullscreenMode( aSetting : Boolean ) : Boolean;
+end;
+
+type TIODisplayMetrics = record
+  PixelSize    : TIOPoint; // drawable; layout and mouse coordinates use this space
+  PixelDensity : Single;
+  DisplaySize  : TIOPoint; // pixels of the window's display
+  Fullscreen   : Boolean;
+end;
+
+// Window mechanics TIO uses at the frame boundary. Window sizes
+// are logical; metrics are in drawable pixels.
+type TIOWindowDriver = class( TIODriver )
+  constructor Create;
+  procedure SetFullscreen( aValue : Boolean ); virtual; abstract;
+  // Converted to the window size with the current pixel density.
+  procedure SetMinimumPixels( const aPixels : TIOPoint ); virtual; abstract;
+  // Reads the actual state and clears DisplayDirty.
+  function ReadMetrics( out aMetrics : TIODisplayMetrics ) : Boolean; virtual; abstract;
+  // True once per Alt+Enter press.
+  function TakeToggleRequest : Boolean;
+protected
+  function GetDisplaySize : TIOPoint; virtual; abstract;
+protected
+  FFullscreen    : Boolean;
+  FAllowWindowed : Boolean;
+  FWindowSize    : TIOPoint;
+  FDisplayDirty  : Boolean;
+  FToggleRequest : Boolean;
+public
+  // Requested, or changed by the platform.
+  property Fullscreen    : Boolean  read FFullscreen;
+  // False under gamescope (Steam Deck Gaming Mode): fullscreen only, Alt+Enter ignored.
+  property AllowWindowed : Boolean  read FAllowWindowed;
+  // Last windowed, unmaximized size (logical).
+  property WindowSize    : TIOPoint read FWindowSize;
+  // Pixels of the display the window is on.
+  property DisplaySize   : TIOPoint read GetDisplaySize;
+  // Set when window or display events arrive; cleared by ReadMetrics.
+  property DisplayDirty  : Boolean  read FDisplayDirty;
 end;
 
 type IIOElement = interface['viotypes.iioelement']
@@ -185,6 +231,22 @@ begin
   IOColor := aA + aB shl 8 + aG shl 16 + aR shl 24;
 end;
 
+{ TIOLaunchOptions }
+
+function TIOLaunchOptions.GraphicsMode( aSetting : Boolean ) : Boolean;
+begin
+  if Graphics then Exit( True );
+  if Console  then Exit( False );
+  Exit( aSetting );
+end;
+
+function TIOLaunchOptions.FullscreenMode( aSetting : Boolean ) : Boolean;
+begin
+  if Fullscreen then Exit( True );
+  if Windowed   then Exit( False );
+  Exit( aSetting );
+end;
+
 { TIOGylph }
 
 procedure TIOGylph.Init(aASCII: Char; aColor: TIOColor);
@@ -239,6 +301,24 @@ end;
 function TIODriver.Rumble( aLow, aHigh : Word; aDuration : DWord ) : Boolean;
 begin
   Exit( False );
+end;
+
+{ TIOWindowDriver }
+
+constructor TIOWindowDriver.Create;
+begin
+  inherited Create;
+  FFullscreen    := False;
+  FAllowWindowed := True;
+  FWindowSize    := Point( 0, 0 );
+  FDisplayDirty  := True;
+  FToggleRequest := False;
+end;
+
+function TIOWindowDriver.TakeToggleRequest : Boolean;
+begin
+  Result := FToggleRequest;
+  FToggleRequest := False;
 end;
 
 function TextFileToIOStringArray ( const aPath : AnsiString ) : TIOStringArray;

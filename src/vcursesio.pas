@@ -1,7 +1,7 @@
 {$INCLUDE valkyrie.inc}
 unit vcursesio;
 interface
-uses Classes, SysUtils, vutil, viotypes, vioevent;
+uses Classes, SysUtils, viotypes, vioevent;
 
 type TCursesIODriver = class( TIODriver )
   constructor Create( aCols : Word = 80; aRows : Word = 25; aMouse : Boolean = False );
@@ -31,7 +31,7 @@ end;
 implementation
 
 uses
-  nCurses, math, dateutils;
+  ncurses, dateutils;
 
 constructor TCursesIODriver.Create( aCols : Word = 80; aRows : Word = 25; aMouse : Boolean = False );
 var i,c : Word;
@@ -41,6 +41,11 @@ begin
   Log('Initializing CursesIO driver...');
 
   initscr();
+  // resize_term only changes what curses assumes, so the real terminal must
+  // fit. A failed constructor runs Destroy, which ends curses.
+  if ( getmaxx( stdscr ) < aCols ) or ( getmaxy( stdscr ) < aRows ) then
+    raise EIOException.CreateFmt( 'Too small console available (%dx%d), resize your console to %dx%d!',
+      [ getmaxx( stdscr ), getmaxy( stdscr ), aCols, aRows ] );
   resize_term( aRows, aCols );
   raw();
   cbreak();
@@ -171,7 +176,7 @@ begin
   FLastGet := wgetch(stdscr);
 
   // Zero-init so fields not set below dont leak to consumers
-  FillChar( aEvent, SizeOf(aEvent), 0 );
+  aEvent := Default( TIOEvent );
 
   // If value is err, return none event
   if FLastGet = -1 then Exit( False );

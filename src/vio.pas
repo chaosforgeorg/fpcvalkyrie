@@ -1,7 +1,8 @@
 {$INCLUDE valkyrie.inc}
 unit vio;
 interface
-uses classes, sysutils, vlua, vsystem, vgenerics, vioevent, viopadstate, viotypes, vioconsole, vbindings;
+uses classes, sysutils, vlua, vsystem, vgenerics, vioevent, viopadstate, viotypes, vioconsole, vbindings,
+     vconfiguration;
 
 type TIO = class;
 
@@ -54,11 +55,43 @@ TIO = class( TSystem )
   function ConsoleCoordToDeviceCoord( aCoord : TIOPoint ) : TIOPoint; virtual;
   function CaptureScreen( const aFileName : AnsiString ) : Boolean;
   function SaveConsoleTextDump( const aFileName : AnsiString ) : Boolean;
+  // The shared fullscreen and window size entries of a game's display group.
+  class procedure RegisterWindowSettings( aGroup : TConfigurationGroup );
+  // Saved fullscreen and size with the launch flags applied; the game adds
+  // its minimum and limits.
+  class function WindowSetup( aConfig : TConfigurationManager; const aLaunch : TIOLaunchOptions ) : TIOWindowSetup;
+  // Call before creating the window. Windows: releases the launching console,
+  // or, with aKeepAsLog (god mode), keeps it and mirrors the log there.
+  class procedure ReleaseConsole( aKeepAsLog : Boolean );
+  // Writes window changes (Alt+Enter, resizing) to the shared entries of the
+  // window. Hides the fullscreen entry where only fullscreen is allowed.
+  // aConfig is borrowed and must outlive the IO.
+  procedure BindWindowSettings( aConfig : TConfigurationManager );
+  // Call where the game applies its settings: applies an edited fullscreen
+  // entry, then runs DisplayChanged for the new settings. An unedited entry
+  // leaves the window, and a launch override, alone. Nothing without a window.
+  procedure ApplyDisplaySettings;
 protected
   function HandleInput( aInput : Integer ) : Boolean;
   procedure ClearFinishedLayers;
+  // Layout pass for the drawable (driver size) and display settings. Runs at
+  // the frame boundary after a window change, and from ApplyDisplaySettings;
+  // never inside event filtering, dispatch or rendering.
+  procedure DisplayChanged; virtual;
+private
+  procedure UpdateWindow;
+  procedure SyncWindowSettings;
 protected
   FIODriver       : TIODriver;
+  // The driver as a managed window; nil otherwise.
+  FWindowDriver   : TIOWindowDriver;
+  FWindowMetrics  : TIODisplayMetrics; // last passed to DisplayChanged
+  FFullscreenEntry   : TToggleConfigurationEntry;
+  FWindowWidthEntry  : TIntegerConfigurationEntry;
+  FWindowHeightEntry : TIntegerConfigurationEntry;
+  FSyncedFullscreen  : Boolean; // window state at the last sync
+  FSyncedEntry       : Boolean; // entry value at the last sync or apply
+  FSyncedWindowSize  : TIOPoint;
   FConsole        : TIOConsoleRenderer;
   FTIGConsoleView : TIOLayer;
   FLayers         : TIOLayerStack;
@@ -79,7 +112,7 @@ end;
 
 implementation
 
-uses dateutils, math, vutil, vtig, vtigio, vioeventstate, vtigconsole;
+uses {$IFDEF WINDOWS} windows, {$ENDIF} dateutils, math, vutil, vlog, vtig, vtigio, vioeventstate, vtigconsole;
 
 { TIOLayer }
 
@@ -124,6 +157,10 @@ constructor TIO.Create( aIODriver : TIODriver; aConsole : TIOConsoleRenderer );
 begin
   inherited Create;
   FIODriver        := aIODriver;
+  FWindowDriver    := nil;
+  if aIODriver is TIOWindowDriver then
+    FWindowDriver := TIOWindowDriver( aIODriver );
+  FFullscreenEntry := nil;
   FConsole         := nil;
   FLastUpdate      := FIODriver.GetMs;
   FTIGConsoleView  := nil;
@@ -225,6 +262,8 @@ procedure TIO.FullUpdate;
 var iTickTime : DWord;
     iNow      : DWord;
 begin
+  if FWindowDriver <> nil then UpdateWindow;
+
   iNow        := FIODriver.GetMs;
   iTickTime   := iNow - FLastUpdate;
   FLastUpdate := iNow;
@@ -481,6 +520,99 @@ begin
     Sleep( 10 );
     FullUpdate;
     HandleEvents;
+  end;
+end;
+
+procedure TIO.DisplayChanged;
+begin
+end;
+
+class procedure TIO.RegisterWindowSettings( aGroup : TConfigurationGroup );
+begin
+  aGroup.AddToggle( 'fullscreen', True )
+    .SetName( 'Fullscreen' )
+    .SetDescription( 'Set to {!Disabled} to play in a window. {!Alt+Enter} switches at any time.' );
+  aGroup.AddInteger( 'window_width', 0 );
+  aGroup.AddInteger( 'window_height', 0 );
+end;
+
+class function TIO.WindowSetup( aConfig : TConfigurationManager; const aLaunch : TIOLaunchOptions ) : TIOWindowSetup;
+begin
+  Result.Fullscreen    := aLaunch.FullscreenMode( aConfig.GetBoolean( 'fullscreen' ) );
+  Result.WindowSize    := Point( aConfig.GetInteger( 'window_width' ), aConfig.GetInteger( 'window_height' ) );
+  Result.MinimumPixels := Point( 0, 0 );
+  Result.Resizable     := True;
+end;
+
+class procedure TIO.ReleaseConsole( aKeepAsLog : Boolean );
+begin
+  {$IFDEF WINDOWS}
+  if aKeepAsLog
+    then Logger.AddSink( TConsoleLogSink.Create( LOGDEBUG, True ) )
+    else FreeConsole;
+  {$ENDIF}
+end;
+
+procedure TIO.BindWindowSettings( aConfig : TConfigurationManager );
+begin
+  if FWindowDriver = nil then Exit;
+  FFullscreenEntry   := aConfig.CastBoolean( 'fullscreen' );
+  FWindowWidthEntry  := aConfig.CastInteger( 'window_width' );
+  FWindowHeightEntry := aConfig.CastInteger( 'window_height' );
+  if not FWindowDriver.AllowWindowed then FFullscreenEntry.SetName( '' );
+  // A launch override (--windowed) stays out of the entry until either side changes.
+  FSyncedFullscreen  := FWindowDriver.Fullscreen;
+  FSyncedEntry       := FFullscreenEntry.Value;
+  FSyncedWindowSize  := FWindowDriver.WindowSize;
+end;
+
+// Frame boundary: Alt+Enter, window changes into the settings, then a layout
+// pass on change.
+procedure TIO.UpdateWindow;
+var iMetrics : TIODisplayMetrics;
+begin
+  if FWindowDriver.TakeToggleRequest then
+    FWindowDriver.SetFullscreen( not FWindowDriver.Fullscreen );
+  if FFullscreenEntry <> nil then SyncWindowSettings;
+  if not FWindowDriver.DisplayDirty then Exit;
+  // No drawable while minimized: keep the last layout.
+  if not FWindowDriver.ReadMetrics( iMetrics ) then Exit;
+  if ( iMetrics.PixelSize = FWindowMetrics.PixelSize ) and
+     ( iMetrics.PixelDensity = FWindowMetrics.PixelDensity ) and
+     ( iMetrics.DisplaySize = FWindowMetrics.DisplaySize ) and
+     ( iMetrics.Fullscreen = FWindowMetrics.Fullscreen ) then Exit;
+  FWindowMetrics := iMetrics;
+  DisplayChanged;
+end;
+
+procedure TIO.ApplyDisplaySettings;
+begin
+  if FWindowDriver = nil then Exit;
+  if ( FFullscreenEntry <> nil ) and ( FFullscreenEntry.Value <> FSyncedEntry ) then
+  begin
+    FWindowDriver.SetFullscreen( FFullscreenEntry.Value );
+    // A refused change leaves the actual state in the entry.
+    FFullscreenEntry.Value := FWindowDriver.Fullscreen;
+    FSyncedFullscreen      := FWindowDriver.Fullscreen;
+    FSyncedEntry           := FWindowDriver.Fullscreen;
+  end;
+  DisplayChanged;
+end;
+
+// Window changes since the last sync are written to the entries.
+procedure TIO.SyncWindowSettings;
+begin
+  if FWindowDriver.Fullscreen <> FSyncedFullscreen then
+  begin
+    FSyncedFullscreen      := FWindowDriver.Fullscreen;
+    FSyncedEntry           := FSyncedFullscreen;
+    FFullscreenEntry.Value := FSyncedFullscreen;
+  end;
+  if FWindowDriver.WindowSize <> FSyncedWindowSize then
+  begin
+    FSyncedWindowSize        := FWindowDriver.WindowSize;
+    FWindowWidthEntry.Value  := FSyncedWindowSize.X;
+    FWindowHeightEntry.Value := FSyncedWindowSize.Y;
   end;
 end;
 

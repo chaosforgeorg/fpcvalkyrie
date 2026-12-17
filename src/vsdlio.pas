@@ -3,21 +3,12 @@ unit vsdlio;
 interface
 uses Classes, SysUtils, vutil, viotypes, vsdl3library, vioevent, viopadstate;
 
-type TSDLIOFlag  = ( SDLIO_OpenGL, SDLIO_FullScreen, SDLIO_Resizable,
-                     SDLIO_Gamepad, SDLIO_DesktopFullScreen );
-     TSDLIOFlags = set of TSDLIOFlag;
-
 // Architectural boundary: owns SDL window, event, and capture mechanics only.
 // Renderer, path, and game policy belong to callers.
-type TSDLIODriver = class( TIODriver )
-  class function GetCurrentResolution( out aResult : TIOPoint ) : Boolean;
-
-  constructor Create( aWidth, aHeight, aBPP : Word; aFlags : TSDLIOFlags );
-  function ResetVideoMode( aWidth, aHeight, aBPP : Word; aFlags : TSDLIOFlags ) : Boolean;
-  function RefreshWindowSize : Boolean;
-  function SynchronizeWindow : Boolean;
-  function SetMinimumSize( const aSize : TIOPoint ) : Boolean;
-  function SetupOpenGL : Boolean;
+type TSDLIODriver = class( TIOWindowDriver )
+  // An OpenGL window placed from aSetup on the primary display, then shown
+  // directly in its mode.
+  constructor CreateWindow( const aSetup : TIOWindowSetup; aGamepad : Boolean );
   function PollEvent( out aEvent : TIOEvent ) : Boolean; override;
   function PeekEvent( out aEvent : TIOEvent ) : Boolean; override;
   function EventPending : Boolean; override;
@@ -35,20 +26,22 @@ type TSDLIODriver = class( TIODriver )
   procedure SetTitle( const aLongTitle : AnsiString; const aShortTitle : AnsiString ); override;
   procedure ShowMouse( aShow : Boolean );
   function CaptureScreen( const aFileName : AnsiString ) : Boolean; override;
-  function SetDisplayMode( aIndex : Integer ) : Boolean;
   procedure StartTextInput; override;
   procedure StopTextInput; override;
   procedure SetClipboard( const aValue : Ansistring ); override;
   function GetClipboard : Ansistring; override;
   function Rumble( aLow, aHigh : Word; aDuration : DWord ) : Boolean; override;
+  procedure SetFullscreen( aValue : Boolean ); override;
+  procedure SetMinimumPixels( const aPixels : TIOPoint ); override;
+  // Converted like the minimum. Kept while fullscreen and applied, centered,
+  // when the window is next windowed.
+  procedure SetWindowPixels( const aPixels : TIOPoint );
+  function ReadMetrics( out aMetrics : TIODisplayMetrics ) : Boolean; override;
+protected
+  function GetDisplaySize : TIOPoint; override;
 private
-  FFlags      : TSDLIOFlags;
   FSizeX      : DWord;
   FSizeY      : DWord;
-  FBPP        : DWord;
-  FOpenGL     : Boolean;
-  FFScreen    : Boolean;
-  FOnResize   : TIOInterrupt;
   FWindow     : PSDL_Window;
   FGLContext  : SDL_GLContext;
   FLastMouseX : Integer;
@@ -63,36 +56,36 @@ private
   FPadTriggerState    : TIOPadTriggerState;
   FPendingPadEvent    : TIOEvent;
   FHasPendingPadEvent : Boolean;
+
+  FPixelDensity   : Single;
+  FPendingSize    : TIOPoint; // SetWindowPixels while fullscreen; zero = none
 private
+  procedure OpenWindow( aResizable : Boolean );
+  procedure SetupOpenGL;
+  procedure PlaceWindow( aSize : TIOPoint );
+  function RefreshWindowSize : Boolean;
   function EventToIOEvent( event : PSDL_Event ) : TIOEvent;
   function MouseEventToIOEvent( event : PSDL_Event ) : TIOEvent;
   function MouseMoveEventToIOEvent( event : PSDL_Event ) : TIOEvent;
-  function ResetDesktopVideoMode( aWidth, aHeight, aBPP : Word;
-    aFlags : TSDLIOFlags ) : Boolean;
   procedure ClearPadEventState;
   procedure ResetPadEventState( aWhich : Int32 );
-  procedure ScanDisplayModes;
   function ScanGamepads( aAllowLoop : Boolean = True ) : Boolean;
   procedure SetGamePadSupport( aValue : Boolean  );
   procedure SetMouseSupport( aValue : Boolean );
+  function ConsumeWindowKey( aEvent : PSDL_Event ) : Boolean;
+  function PeekQueuedEvent( out aEvent : SDL_Event ) : Boolean;
+  function IsWindowFullscreen : Boolean;
 public
   property Width : DWord            read FSizeX;
   property Height : DWord           read FSizeY;
-  property BPP : DWord              read FBPP;
   property GamePadSupport : Boolean read FGamePadSupport write SetGamePadSupport;
   // When False, mouse events are not delivered; polling the position still works.
   property MouseSupport : Boolean read FMouseSupport write SetMouseSupport;
-  property OpenGLMode : Boolean read FOpenGL;
-  property FullScreen : Boolean read FFScreen;
-  property Flags : TSDLIOFlags  read FFlags;
-  property NativeWindow : PSDL_Window read FWindow;
-  property OnResizeEvent : TIOInterrupt write FOnResize;
 end;
 
 implementation
 
-uses Math, vdebug, vgl3library,
-     vsdl3imagelibrary{$IFDEF WINDOWS}, Windows{$ENDIF};
+uses Math, vdebug, vgl3library;
 
 function SDLSymToCode( Key : SDL_Keycode ) : Byte;
 begin
@@ -279,8 +272,8 @@ begin
     SDL_EVENT_MOUSE_BUTTON_UP   : Result.EType := VEVENT_MOUSEUP;
   end;
   Result.Mouse.Button  := SDLMouseButtonToVMB( event^.button.button );
-  Result.Mouse.Pos.X   := Trunc( event^.button.x );
-  Result.Mouse.Pos.Y   := Trunc( event^.button.y );
+  Result.Mouse.Pos.X   := Trunc( event^.button.x * FPixelDensity );
+  Result.Mouse.Pos.Y   := Trunc( event^.button.y * FPixelDensity );
   Result.Mouse.Pressed := event^.button.down;
 end;
 
@@ -321,15 +314,17 @@ begin
 end;
 
 function TSDLIODriver.MouseMoveEventToIOEvent( event : PSDL_Event ) : TIOEvent;
+var iScale : Single;
 begin
+  iScale := FPixelDensity;
   Result.EType := VEVENT_MOUSEMOVE;
   Result.MouseMove.ButtonState := SDLMouseButtonSetToVMB( event^.motion.state );
-  Result.MouseMove.Pos.X       := Trunc( event^.motion.x );
-  Result.MouseMove.Pos.Y       := Trunc( event^.motion.y );
-  Result.MouseMove.RelPos.X    := Trunc( event^.motion.xrel );
-  Result.MouseMove.RelPos.Y    := Trunc( event^.motion.yrel );
-  FLastMouseX := Trunc( event^.motion.x );
-  FLastMouseY := Trunc( event^.motion.y );
+  Result.MouseMove.Pos.X       := Trunc( event^.motion.x * iScale );
+  Result.MouseMove.Pos.Y       := Trunc( event^.motion.y * iScale );
+  Result.MouseMove.RelPos.X    := Trunc( event^.motion.xrel * iScale );
+  Result.MouseMove.RelPos.Y    := Trunc( event^.motion.yrel * iScale );
+  FLastMouseX := Result.MouseMove.Pos.X;
+  FLastMouseY := Result.MouseMove.Pos.Y;
 end;
 
 function TSDLIODriver.EventToIOEvent( event : PSDL_Event ) : TIOEvent;
@@ -338,6 +333,7 @@ begin
     SDL_EVENT_KEY_DOWN : Exit( SDLKeyEventToIOEvent( event ) );
     SDL_EVENT_KEY_UP   : Exit( SDLKeyEventToIOEvent( event ) );
     SDL_EVENT_TEXT_INPUT : Exit( SDLTextEventToIOEvent( event ) );
+    SDL_EVENT_QUIT     : Exit( SDLSystemEventToIOEvent( event ) );
 
     SDL_EVENT_MOUSE_MOTION     : Exit( MouseMoveEventToIOEvent( event ) );
     SDL_EVENT_MOUSE_BUTTON_DOWN : Exit( MouseEventToIOEvent( event ) );
@@ -365,13 +361,46 @@ var iCode : TIOKeyCode;
     iDriver : TSDLIODriver;
 begin
   iDriver := TSDLIODriver( userdata );
+  // State over events: mark display state for a fresh read whatever happens to
+  // the queued event later (ClearEventBuffer, layers, game loops).
+  case event^._type of
+    SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED,
+    SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED :
+      begin
+        iDriver.FPixelDensity := SDL_GetWindowPixelDensity( iDriver.FWindow );
+        iDriver.FDisplayDirty := True;
+      end;
+    // Only a plain windowed window owns the remembered size.
+    SDL_EVENT_WINDOW_RESIZED :
+      begin
+        iDriver.FDisplayDirty := True;
+        if SDL_GetWindowFlags( iDriver.FWindow ) and ( SDL_WINDOW_FULLSCREEN or SDL_WINDOW_MAXIMIZED ) = 0 then
+          iDriver.FWindowSize := vutil.Point( event^.window.data1, event^.window.data2 );
+      end;
+    // The platform may change the mode itself (macOS, window managers).
+    SDL_EVENT_WINDOW_ENTER_FULLSCREEN,
+    SDL_EVENT_WINDOW_LEAVE_FULLSCREEN :
+      begin
+        iDriver.FDisplayDirty := True;
+        iDriver.FFullscreen   := event^._type = SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+      end;
+    SDL_EVENT_WINDOW_MOVED,
+    SDL_EVENT_WINDOW_MINIMIZED,
+    SDL_EVENT_WINDOW_MAXIMIZED,
+    SDL_EVENT_WINDOW_RESTORED,
+    SDL_EVENT_WINDOW_DISPLAY_CHANGED,
+    SDL_EVENT_DISPLAY_ORIENTATION,
+    SDL_EVENT_DISPLAY_ADDED,
+    SDL_EVENT_DISPLAY_REMOVED,
+    SDL_EVENT_DISPLAY_MOVED,
+    SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED,
+    SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED,
+    SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED :
+      iDriver.FDisplayDirty := True;
+  end;
   if event^._type = SDL_EVENT_QUIT then
     if Assigned( iDriver.FOnQuit ) then
       if iDriver.FOnQuit( iDriver.EventToIOEvent( event ) ) then
-        Exit(False);
-  if event^._type = SDL_EVENT_WINDOW_RESIZED then
-    if Assigned( iDriver.FOnResize ) then
-      if iDriver.FOnResize( iDriver.EventToIOEvent( event ) ) then
         Exit(False);
   if event^._type = SDL_EVENT_KEY_DOWN then
   begin
@@ -417,78 +446,38 @@ begin
   Exit(True);
 end;
 
-{$IFDEF WINDOWS}
-function SetProcessDPIAware: BOOL; stdcall; external 'user32.dll';
-
-var GSetDPIAwarenessSet : Boolean = False;
-
-procedure SetDPIAwareness;
-type TProcessDpiAwareness = (
-    PROCESS_DPI_UNAWARE = 0,
-    PROCESS_SYSTEM_DPI_AWARE = 1,
-    PROCESS_PER_MONITOR_DPI_AWARE = 2
-  );
-  TSetProcessDpiAwareness = function( aValue : TProcessDpiAwareness ): HRESULT; stdcall;
-var iShcoreHandle    : HMODULE;
-    iSetDpiAwareness : TSetProcessDpiAwareness;
+// Gamescope (Steam Deck Gaming Mode, SteamOS sessions) presents one
+// fullscreen window, so a windowed mode has no meaning there. Desktop Mode on
+// a Steam Deck is not a gamescope session and keeps windowed play.
+function RunningUnderGamescope : Boolean;
 begin
-  if GSetDPIAwarenessSet then Exit;
-  GSetDPIAwarenessSet := True;
-  Log('Setting process DPI awareness...');
-  iShcoreHandle := LoadLibrary( 'Shcore.dll' );
-  if iShcoreHandle <> 0 then
-  begin
-    Pointer(iSetDpiAwareness) := GetProcAddress( iShcoreHandle, 'SetProcessDpiAwareness' );
-    if Assigned( iSetDpiAwareness )
-      then iSetDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE)
-      else SetProcessDPIAware;
-    FreeLibrary( iShcoreHandle );
-  end
-  else
-    SetProcessDPIAware;
+  {$IFDEF UNIX}
+  Exit( ( GetEnvironmentVariable( 'GAMESCOPE_WAYLAND_DISPLAY' ) <> '' ) or
+        ( GetEnvironmentVariable( 'XDG_CURRENT_DESKTOP' ) = 'gamescope' ) );
+  {$ELSE}
+  Exit( False );
+  {$ENDIF}
 end;
-{$ENDIF}
 
 { TSDLIODriver }
 
-class function TSDLIODriver.GetCurrentResolution ( out aResult : TIOPoint ) : Boolean;
-var iCurrent      : PSDL_DisplayMode;
-    iDisplayIndex : SDL_DisplayID;
-begin
-{$IFDEF WINDOWS}
-  SetDPIAwareness;
-{$ENDIF}
-  LoadSDL3;
-  if not SDL_Init(SDL_INIT_VIDEO) then
-  begin
-    SDL_Quit();
-    raise EIOException.Create('Couldn''t initialize SDL : '+SDL_GetError());
-  end;
-  iDisplayIndex := SDL_GetPrimaryDisplay();
-  if iDisplayIndex = 0 then
-    Exit( False );
-  iCurrent := SDL_GetCurrentDisplayMode( iDisplayIndex );
-  if iCurrent = nil then
-     Exit( False );
-  aResult.Init( iCurrent^.w, iCurrent^.h );
-  Exit( True );
-end;
+// Default windowed size, as a share of the usable display area.
+const DefaultWindowShare = 0.75;
 
-constructor TSDLIODriver.Create( aWidth, aHeight, aBPP : Word; aFlags : TSDLIOFlags );
+constructor TSDLIODriver.CreateWindow( const aSetup : TIOWindowSetup; aGamepad : Boolean );
+var iVersion : Sint32;
 begin
   inherited Create;
   ClearPadEventState;
   FWindow    := nil;
   FGLContext := nil;
-  FGamePadSupport := SDLIO_Gamepad in aFlags;
+  FGamePadSupport := aGamepad;
   FMouseSupport   := True;
   FGamePadID      := 0;
   FGamePadIndex   := -1;
   FGamePadHandle  := nil;
   FGamePadRumble  := False;
-  {$IFDEF WINDOWS}
-  SetDPIAwareness;
-  {$ENDIF}
+  FPixelDensity   := 1.0;
   {$IF DEFINED(CPUI386) OR DEFINED(CPUX86_64)}
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   {$ENDIF}
@@ -496,6 +485,12 @@ begin
     raise EIOException.Create( 'Could not load SDL3.' );
 
   Log('Initializing SDL...');
+  iVersion := SDL_GetVersion();
+  Log( LOGINFO, 'SDL Version         : %d.%d.%d (compiled for %d.%d.%d)',
+    [ iVersion div 1000000, ( iVersion div 1000 ) mod 1000, iVersion mod 1000,
+      SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_PATCHLEVEL ] );
+  if iVersion < SDL_VERSION then
+    Log( LOGWARN, 'SDL library is older than the version Valkyrie was compiled for.' );
 
   if not SDL_Init( SDL_INIT_VIDEO or SDL_INIT_GAMEPAD ) then
   begin
@@ -503,23 +498,8 @@ begin
     raise EIOException.Create('Couldn''t initialize SDL : '+SDL_GetError());
   end;
 
-  ScanDisplayModes;
-
-  if not ResetVideoMode( aWidth, aHeight, aBPP, aFlags ) then
-  begin
-    // Failed construction destroys acquired resources while SDL is still valid.
-    raise EIOException.Create('Could not set '+IntToStr(aWidth)+'x'+IntToStr(aHeight)+'@'+IntToStr(aBPP)+'bpp!' );
-  end;
-
-  Log('Mode %dx%d/%d set.', [aWidth,aHeight,aBPP]);
-
-  if SDLIO_OpenGL in aFlags then
-  begin
-    Log( LOGINFO, 'OpenGL Vendor       : %s', [ glGetString(GL_VENDOR) ] );
-    Log( LOGINFO, 'OpenGL Renderer     : %s', [ glGetString(GL_RENDERER) ] );
-    Log( LOGINFO, 'OpenGL Version      : %s', [ glGetString(GL_VERSION) ] );
-    Log( LOGINFO, 'OpenGL GLSL Version : %s', [ glGetString(35724) ] );
-  end;
+  // Failed construction destroys acquired resources while SDL is still valid.
+  OpenWindow( aSetup.Resizable );
 
   // One SDL driver owns the process event filter. Registration may call it
   // synchronously for queued events, so all receiver state is ready here.
@@ -529,149 +509,52 @@ begin
 
   if FGamePadSupport then ScanGamepads;
 
+  FAllowWindowed := not RunningUnderGamescope;
+  if not FAllowWindowed then Log( 'Gamescope session: fullscreen only.' );
+  SetMinimumPixels( aSetup.MinimumPixels );
+  PlaceWindow( aSetup.WindowSize );
+  // SDL applies a fullscreen request on a hidden window when it is shown.
+  if aSetup.Fullscreen or not FAllowWindowed then
+    SetFullscreen( True );
+  SDL_ShowWindow( FWindow );
+  SDL_SyncWindow( FWindow );
+  RefreshWindowSize;
+  FDisplayDirty := True;
   Log('SDL IO system ready.');
 end;
 
-function TSDLIODriver.ResetDesktopVideoMode( aWidth, aHeight, aBPP : Word;
-  aFlags : TSDLIOFlags ) : Boolean;
-var iWindowedFlags : TSDLIOFlags;
+// A hidden OpenGL 3.3 core window and its context. CreateWindow sizes and
+// places it before showing it.
+procedure TSDLIODriver.OpenWindow( aResizable : Boolean );
+var iFlags : DWord;
 begin
-  if ( FWindow <> nil ) and FFScreen and
-     ( SDLIO_DesktopFullScreen in FFlags ) and
-     ( SDL_GetWindowFlags( FWindow ) and SDL_WINDOW_FULLSCREEN <> 0 ) then Exit( True );
+  iFlags := SDL_WINDOW_HIGH_PIXEL_DENSITY or SDL_WINDOW_OPENGL or SDL_WINDOW_HIDDEN;
+  if aResizable then iFlags := iFlags or SDL_WINDOW_RESIZABLE;
 
-  iWindowedFlags := aFlags - [ SDLIO_FullScreen, SDLIO_DesktopFullScreen ];
-  if not ResetVideoMode( aWidth, aHeight, aBPP, iWindowedFlags ) then
-    Exit( False );
+  SDL_GL_SetAttribute( SDL_GL_RED_SIZE, 8 );
+  SDL_GL_SetAttribute( SDL_GL_GREEN_SIZE, 8 );
+  SDL_GL_SetAttribute( SDL_GL_BLUE_SIZE, 8 );
+  SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 24 );
+  SDL_GL_SetAttribute( SDL_GL_DOUBLEBUFFER, 1 );
+  SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, 3 );
+  SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 3 );
+  SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE );
+  SDL_GL_SetAttribute( SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG );
 
-  ResetPadEventState( Int32( FGamePadID ) );
-  if not SDL_SetWindowFullscreenMode( FWindow, nil ) then Exit( False );
-  if not SDL_SetWindowFullscreen( FWindow, True ) then Exit( False );
+  FWindow := SDL_CreateWindow( 'Valkyrie SDL Application', 1280, 720, iFlags );
+  if FWindow = nil then
+    raise EIOException.Create( 'Could not create the window: ' + SDL_GetError() );
+  SetupOpenGL;
+  FPixelDensity := SDL_GetWindowPixelDensity( FWindow );
+  if FPixelDensity <= 0 then FPixelDensity := 1.0;
 
-  FFScreen := True;
-  FFlags := aFlags;
-  SDL_SetWindowPosition( FWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED );
-  Exit( True );
+  Log( LOGINFO, 'OpenGL Vendor       : %s', [ glGetString(GL_VENDOR) ] );
+  Log( LOGINFO, 'OpenGL Renderer     : %s', [ glGetString(GL_RENDERER) ] );
+  Log( LOGINFO, 'OpenGL Version      : %s', [ glGetString(GL_VERSION) ] );
+  Log( LOGINFO, 'OpenGL GLSL Version : %s', [ glGetString(35724) ] );
 end;
 
-function TSDLIODriver.ResetVideoMode ( aWidth, aHeight, aBPP : Word; aFlags : TSDLIOFlags ) : Boolean;
-var iSDLFlags : DWord;
-    iDM       : PSDL_DisplayMode;
-
-// Resize/Toggle
-var iFScreen : Boolean;
-    iClosest : SDL_DisplayMode;
-    iCurrent : SDL_DisplayID;
-    iWindowWidth, iWindowHeight : LongInt;
-begin
-  if SDLIO_DesktopFullScreen in aFlags then
-    Exit( ResetDesktopVideoMode( aWidth, aHeight, aBPP, aFlags ) );
-
-  iCurrent := 0;
-//  if FWindow <> nil then
-//    iCurrent := SDL_GetWindowDisplay(FWindow);
-  if iCurrent = 0 then
-    iCurrent := SDL_GetPrimaryDisplay();
-  if iCurrent = 0 then
-    raise EIOException.Create('No primary display: ' + SDL_GetError());
-
-  if ( aWidth * aHeight = 0 ) then
-  begin
-    iDM := SDL_GetCurrentDisplayMode( iCurrent );
-    if iDM = nil then
-      raise EIOException.Create(' SDL_GetCurrentDisplayMode returned 0 : '+SDL_GetError());
-    aWidth  := iDM^.w;
-    aHeight := iDM^.h;
-  end;
-
-  if FWindow <> nil then
-  begin
-    FFScreen := SDL_GetWindowFlags( FWindow ) and SDL_WINDOW_FULLSCREEN <> 0;
-    iFScreen  := ( SDLIO_FullScreen in aFlags );
-    iWindowWidth := 0;
-    iWindowHeight := 0;
-    if not iFScreen then
-      if not SDL_GetWindowSize( FWindow, @iWindowWidth, @iWindowHeight ) then Exit( False );
-    if ( FFScreen = iFScreen )
-      and ( FSizeX = aWidth )
-      and ( FSizeY = aHeight )
-      and ( iFScreen or ( ( iWindowWidth = aWidth ) and ( iWindowHeight = aHeight ) ) )
-          then Exit( True );
-    ResetPadEventState( Int32( FGamePadID ) );
-    if iFScreen then
-    begin
-      if not SDL_GetClosestFullscreenDisplayMode( iCurrent, aWidth, aHeight, 60.0, True, @iClosest) then
-      begin
-        Log('Failed to find fullscreen mode %dx%d/%dbit', [aWidth, aHeight, aBPP]);
-        Exit(False);
-      end;
-
-      // If we were fullscreen already, drop out first to avoid mode churn
-      if FFScreen then SDL_SetWindowFullscreen(FWindow, False);
-
-      if not SDL_SetWindowFullscreenMode( FWindow, @iClosest ) then
-        Exit(False);
-      if not SDL_SetWindowFullscreen( FWindow, True ) then
-        Exit(False);
-    end
-    else
-    begin
-      if FFScreen then
-        if not SDL_SetWindowFullscreen( FWindow, False ) then Exit( False );
-      if not SDL_SetWindowSize( FWindow, aWidth, aHeight ) then Exit( False );
-    end;
-  end;
-
-  FFScreen  := SDLIO_FullScreen in aFlags;
-  FOpenGL   := SDLIO_OpenGL in aFlags;
-  FSizeX    := aWidth;
-  FSizeY    := aHeight;
-  FBPP      := aBPP;
-  FFlags    := aFlags;
-
-  if FWindow <> nil then
-  begin
-    SDL_SetWindowPosition( FWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED );
-    Exit( True );
-  end;
-
-  iSDLFlags := SDL_WINDOW_HIGH_PIXEL_DENSITY;
-  if FOpenGL  then iSDLFlags := iSDLFlags or SDL_WINDOW_OPENGL;
-  if FFScreen then iSDLFlags := iSDLFlags or SDL_WINDOW_FULLSCREEN;
-
-  if SDLIO_Resizable in aFlags then iSDLFlags := iSDLFlags or SDL_WINDOW_RESIZABLE;
-
-  Log('Checking mode %dx%d/%dbit...', [aWidth,aHeight,aBPP]);
-
-  if FOpenGL then
-  begin
-
-    SDL_GL_SetAttribute( SDL_GL_RED_SIZE, 8 );
-    SDL_GL_SetAttribute( SDL_GL_GREEN_SIZE, 8 );
-    SDL_GL_SetAttribute( SDL_GL_BLUE_SIZE, 8 );
-    SDL_GL_SetAttribute( SDL_GL_DEPTH_SIZE, 24 );
-    SDL_GL_SetAttribute( SDL_GL_DOUBLEBUFFER, 1 );
-
-    SDL_GL_SetAttribute( SDL_GL_CONTEXT_MAJOR_VERSION, 3 );
-    SDL_GL_SetAttribute( SDL_GL_CONTEXT_MINOR_VERSION, 3 );
-    // TODO: Change to CORE profile
-    //       This at least needs to remove GL_QUADS from all rendering
-    SDL_GL_SetAttribute( SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE );
-  end;
-
-  FWindow := SDL_CreateWindow( 'Valkyrie SDL Application', aWidth, aHeight, iSDLFlags or SDL_WINDOW_HIDDEN );
-  if FWindow = nil then Exit( False );
-  SDL_SetWindowPosition( FWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED );
-  SDL_ShowWindow( FWindow );
-
-  if FOpenGL then
-    if not SetupOpenGL then
-       Exit( False );
-
-  Exit( True );
-end;
-
-function TSDLIODriver.SetupOpenGL : Boolean;
+procedure TSDLIODriver.SetupOpenGL;
 begin
   FGLContext := SDL_GL_CreateContext( FWindow );
   if FGLContext = nil then raise EIOException.Create('OpenGL context could not be created! SDL_Error: ' + SDL_GetError() );
@@ -691,8 +574,6 @@ begin
   glCullFace( GL_BACK );
   glFrontFace( GL_CCW );
   glClearColor( 0, 0, 0, 0 );
-  glViewport( 0, 0, FSizeX, FSizeY );
-  Exit( True );
 end;
 
 procedure TSDLIODriver.Sleep ( Milliseconds : DWord ) ;
@@ -711,7 +592,9 @@ begin
     Exit( True );
   end;
 
-  Result := SDL_PollEvent( @event );
+  repeat
+    Result := SDL_PollEvent( @event );
+  until not ( Result and ConsumeWindowKey( @event ) );
   if Result then
   begin
     aEvent := EventToIOEvent( @event );
@@ -732,16 +615,40 @@ begin
     Exit( True );
   end;
 
-  Result := SDL_PollEvent( nil );
-  if not Result then Exit;
-  Result := (SDL_PeepEvents( @event, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST ) > 0 );
+  Result := PeekQueuedEvent( event );
   if Result then
     aEvent := EventToIOEvent( @event );
 end;
 
 function TSDLIODriver.EventPending : Boolean;
+var iEvent : SDL_Event;
 begin
-  Result := FHasPendingPadEvent or SDL_PollEvent( nil );
+  Result := FHasPendingPadEvent or PeekQueuedEvent( iEvent );
+end;
+
+// Pumps, then peeks the head of the queue, removing window-control keys so
+// no caller sees an event that PollEvent would not deliver.
+function TSDLIODriver.PeekQueuedEvent( out aEvent : SDL_Event ) : Boolean;
+begin
+  repeat
+    if not SDL_PollEvent( nil ) then Exit( False );
+    if SDL_PeepEvents( @aEvent, 1, SDL_PEEKEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST ) <= 0 then Exit( False );
+    if not ConsumeWindowKey( @aEvent ) then Exit( True );
+    SDL_PeepEvents( @aEvent, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST );
+  until False;
+end;
+
+// Alt+Enter is recognized here, on the main thread and outside the event
+// filter, so loops that poll or discard events cannot lose the toggle.
+function TSDLIODriver.ConsumeWindowKey( aEvent : PSDL_Event ) : Boolean;
+begin
+  if aEvent^._type <> SDL_EVENT_KEY_DOWN then Exit( False );
+  if aEvent^.key.key <> SDLK_RETURN then Exit( False );
+  if ( aEvent^.key.mod_ and SDL_KMOD_ALT ) = 0 then Exit( False );
+  if ( aEvent^.key.mod_ and ( SDL_KMOD_CTRL or SDL_KMOD_SHIFT or SDL_KMOD_GUI ) ) <> 0 then Exit( False );
+  if FAllowWindowed and not aEvent^.key.repeat_ then
+    FToggleRequest := True;
+  Exit( True );
 end;
 
 procedure TSDLIODriver.ClearPadEventState;
@@ -771,20 +678,15 @@ end;
 
 procedure TSDLIODriver.PreUpdate;
 begin
-  if FOpenGL then
-  begin
-    glClearColor(0.0,0.0,0.0,1.0);
-    glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);
-  end;
+  // The full drawable each frame; games set no viewport for resolution.
+  glViewport( 0, 0, FSizeX, FSizeY );
+  glClearColor(0.0,0.0,0.0,1.0);
+  glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);
 end;
 
 procedure TSDLIODriver.PostUpdate;
 begin
-  if FOpenGL then
-     SDL_GL_SwapWindow( FWindow )
-  else
-    Assert( False, 'Non-OpenGL IODriver not implemented!' );
-//    SDL_Flip( SDL_GetVideoSurface() );
+  SDL_GL_SwapWindow( FWindow );
 end;
 
 destructor TSDLIODriver.Destroy;
@@ -795,29 +697,20 @@ begin
   if FGamePadHandle <> nil then SDL_CloseGamepad( FGamePadHandle );
   if FGLContext <> nil then SDL_GL_DestroyContext( FGLContext );
   if FWindow <> nil then SDL_DestroyWindow( FWindow );
-  FreeAndNil( FDisplayModes );
   inherited Destroy;
 end;
 
 function TSDLIODriver.RefreshWindowSize : Boolean;
 var iWidth, iHeight : LongInt;
 begin
-  Result := SDL_GetWindowSizeInPixels( FWindow, @iWidth, @iHeight );
-  if not Result then Exit;
-  Result := (iWidth > 0) and (iHeight > 0);
+  // The drawable in pixels; without one (minimized) the last size stays.
+  iWidth  := 0;
+  iHeight := 0;
+  Result := SDL_GetWindowSizeInPixels( FWindow, @iWidth, @iHeight ) and
+    ( iWidth > 0 ) and ( iHeight > 0 );
   if not Result then Exit;
   FSizeX := iWidth;
   FSizeY := iHeight;
-end;
-
-function TSDLIODriver.SynchronizeWindow : Boolean;
-begin
-  Result := SDL_SyncWindow( FWindow );
-end;
-
-function TSDLIODriver.SetMinimumSize( const aSize : TIOPoint ) : Boolean;
-begin
-  Result := SDL_SetWindowMinimumSize( FWindow, aSize.X, aSize.Y );
 end;
 
 function TSDLIODriver.GetSizeX : DWord;
@@ -836,7 +729,7 @@ begin
   //if SDL_GetAppState() and SDL_APPMOUSEFOCUS = 0 then Exit( False );
   x := 0; y := 0;
   SDL_GetMouseState(@x,@y);
-  aResult := vutil.Point( Trunc(x), Trunc(y) );
+  aResult := vutil.Point( Trunc( x * FPixelDensity ), Trunc( y * FPixelDensity ) );
   Exit( True );
 end;
 
@@ -905,7 +798,7 @@ begin
       iRGB := SDL_ConvertSurface(iSurface, SDL_PIXELFORMAT_RGB24);
       if iRGB = nil then raise Exception.Create(SDL_GetError());
       try
-        if not IMG_SavePNG( iRGB, PAnsiChar(aFileName) ) then
+        if not SDL_SavePNG( iRGB, PAnsiChar(aFileName) ) then
           raise Exception.Create(SDL_GetError());
         Result := True;
       finally
@@ -919,56 +812,6 @@ begin
     FreeMem(iFlipBuf);
     FreeMem(iBuf);
   end;
-end;
-
-procedure TSDLIODriver.ScanDisplayModes;
-var i, iCount   : Integer;
-    iMode       : PSDL_DisplayMode;
-    iModes      : PPSDL_DisplayMode;
-    iEntry      : TIODisplayMode;
-    iIdn, iLast : Integer;
-    iCD         : SDL_DisplayID;
-begin
-  if Assigned( FDisplayModes )
-    then FDisplayModes.Clear
-    else FDisplayModes := TIODisplayModeArray.Create;
-
-  iCD := SDL_GetPrimaryDisplay();
-  if iCD = 0 then
-    raise EIOException.Create('No primary display: ' + SDL_GetError());
-
-  iModes := SDL_GetFullscreenDisplayModes( iCD, @iCount );
-  if iModes = nil then
-    raise EIOException.Create('SDL_GetFullscreenDisplayModes failed: ' + SDL_GetError());
-
-  iLast  := -1;
-  i      := 0;
-  while iModes[i] <> nil do
-  begin
-    iMode := iModes[i];
-    iIdn  := Int64(iMode^.h) * 100000 + iMode^.w;
-
-    if (iMode^.w >= 1280) and (iIdn <> iLast) then
-    begin
-      iLast := iIdn;
-      iEntry.Name    := Format('%dx%d (%dr)', [iMode^.w, iMode^.h, Round(iMode^.refresh_rate)]);
-      iEntry.Width   := iMode^.w;
-      iEntry.Height  := iMode^.h;
-      iEntry.Refresh := Round(iMode^.refresh_rate);
-      iEntry.Index   := FDisplayModes.Size;
-      FDisplayModes.Push(iEntry);
-    end;
-    Inc( i );
-  end;
-
-  SDL_free( iModes );
-end;
-
-function TSDLIODriver.SetDisplayMode( aIndex : Integer ) : Boolean;
-begin
-  if ( aIndex < 0 ) or ( aIndex >= FDisplayModes.Size ) then Exit( False );
-  with FDisplayModes[ aIndex ] do
-    Exit( ResetVideoMode( Width, Height, 32, FFlags ) );
 end;
 
 function TSDLIODriver.ScanGamepads( aAllowLoop : Boolean ) : Boolean;
@@ -1117,6 +960,97 @@ function TSDLIODriver.Rumble( aLow, aHigh : Word; aDuration : DWord ) : Boolean;
 begin
   if (FGamePadHandle = nil) or (not FGamePadRumble) then Exit( False );
   Exit( SDL_RumbleGamepad( FGamePadHandle, aLow, aHigh, aDuration ) );
+end;
+
+// The size (zero = default) within the usable area and the minimum, centered.
+procedure TSDLIODriver.PlaceWindow( aSize : TIOPoint );
+var iDisplay : SDL_DisplayID;
+    iUsable  : SDL_Rect;
+    iMinimum : TIOPoint;
+begin
+  iDisplay := SDL_GetDisplayForWindow( FWindow );
+  iUsable  := Default( SDL_Rect );
+  SDL_GetDisplayUsableBounds( iDisplay, @iUsable );
+  iMinimum := vutil.Point( 0, 0 );
+  SDL_GetWindowMinimumSize( FWindow, @iMinimum.X, @iMinimum.Y );
+  if ( aSize.X <= 0 ) or ( aSize.Y <= 0 ) then
+    aSize := vutil.Point( Round( iUsable.w * DefaultWindowShare ), Round( iUsable.h * DefaultWindowShare ) );
+  aSize.X := Max( Min( aSize.X, iUsable.w ), Min( iMinimum.X, iUsable.w ) );
+  aSize.Y := Max( Min( aSize.Y, iUsable.h ), Min( iMinimum.Y, iUsable.h ) );
+  if not SDL_SetWindowSize( FWindow, aSize.X, aSize.Y ) then
+    Log( LOGERROR, 'SDL_SetWindowSize %dx%d failed: %s', [ aSize.X, aSize.Y, SDL_GetError() ] );
+  SDL_SetWindowPosition( FWindow,
+    SDL_WINDOWPOS_CENTERED_DISPLAY( LongInt( iDisplay ) ),
+    SDL_WINDOWPOS_CENTERED_DISPLAY( LongInt( iDisplay ) ) );
+  FWindowSize := aSize;
+end;
+
+procedure TSDLIODriver.SetWindowPixels( const aPixels : TIOPoint );
+var iSize : TIOPoint;
+begin
+  iSize := vutil.Point( Ceil( aPixels.X / FPixelDensity ), Ceil( aPixels.Y / FPixelDensity ) );
+  FPendingSize := vutil.Point( 0, 0 );
+  if iSize = FWindowSize then Exit;
+  // SDL discards a size change on a fullscreen window.
+  if FFullscreen
+    then FPendingSize := iSize
+    else PlaceWindow( iSize );
+end;
+
+function TSDLIODriver.IsWindowFullscreen : Boolean;
+begin
+  Exit( SDL_GetWindowFlags( FWindow ) and SDL_WINDOW_FULLSCREEN <> 0 );
+end;
+
+procedure TSDLIODriver.SetFullscreen( aValue : Boolean );
+begin
+  if ( aValue = FFullscreen ) or not ( aValue or FAllowWindowed ) then Exit;
+  ResetPadEventState( Int32( FGamePadID ) );
+  if aValue and not SDL_SetWindowFullscreenMode( FWindow, nil ) then
+  begin
+    Log( LOGERROR, 'SDL_SetWindowFullscreenMode failed: %s', [ SDL_GetError() ] );
+    Exit;
+  end;
+  if not SDL_SetWindowFullscreen( FWindow, aValue ) then
+  begin
+    Log( LOGERROR, 'SDL_SetWindowFullscreen failed: %s', [ SDL_GetError() ] );
+    Exit;
+  end;
+  FFullscreen := aValue;
+  if aValue or ( FPendingSize.X <= 0 ) then Exit;
+  // The restored floating geometry must be in place before it is replaced.
+  SDL_SyncWindow( FWindow );
+  PlaceWindow( FPendingSize );
+  FPendingSize := vutil.Point( 0, 0 );
+end;
+
+// Converted with the current density; not reapplied when it changes.
+procedure TSDLIODriver.SetMinimumPixels( const aPixels : TIOPoint );
+begin
+  if not SDL_SetWindowMinimumSize( FWindow,
+    Ceil( aPixels.X / FPixelDensity ), Ceil( aPixels.Y / FPixelDensity ) ) then
+    Log( LOGERROR, 'SDL_SetWindowMinimumSize failed: %s', [ SDL_GetError() ] );
+end;
+
+function TSDLIODriver.GetDisplaySize : TIOPoint;
+var iMode : PSDL_DisplayMode;
+begin
+  iMode := SDL_GetDesktopDisplayMode( SDL_GetDisplayForWindow( FWindow ) );
+  if iMode = nil then Exit( vutil.Point( FSizeX, FSizeY ) );
+  Exit( vutil.Point( Round( iMode^.w * iMode^.pixel_density ), Round( iMode^.h * iMode^.pixel_density ) ) );
+end;
+
+function TSDLIODriver.ReadMetrics( out aMetrics : TIODisplayMetrics ) : Boolean;
+begin
+  // Cleared first, so events arriving during the read mark it again.
+  FDisplayDirty := False;
+  FPixelDensity := SDL_GetWindowPixelDensity( FWindow );
+  if FPixelDensity <= 0 then FPixelDensity := 1.0;
+  aMetrics.Fullscreen   := IsWindowFullscreen;
+  aMetrics.PixelDensity := FPixelDensity;
+  aMetrics.DisplaySize  := GetDisplaySize;
+  Result := RefreshWindowSize;
+  aMetrics.PixelSize := vutil.Point( FSizeX, FSizeY );
 end;
 
 end.

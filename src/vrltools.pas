@@ -198,6 +198,8 @@ TArea = object
   function EnclosedArea : Word;
   function Width : Word;
   function Height : Word;
+  // Number of columns and rows: B - A + 1.
+  function Dim : TCoord2D;
   function RandomCoord( aRNG : TRNG ) : TCoord2D;
   function Center : TCoord2D;
   function NextCoord( var Coord : TCoord2D; Horiz : Boolean = True ) : Boolean;
@@ -507,8 +509,8 @@ begin
  if Code = 0 then Exit(0);
  case Code mod 3 of
    0 : Exit(+1);
-   2 : Exit(0);
    1 : Exit(-1);
+ else Exit(0);
  end;
 end;
 
@@ -517,8 +519,8 @@ begin
  if Code = 0 then Exit(0);
  case Code of
    1..3 : Exit(+1);
-   4..6 : Exit(0);
    7..9 : Exit(-1);
+ else Exit(0);
  end;
 end;
 
@@ -992,7 +994,7 @@ end;
 
 function TAutoTarget.First: TCoord2D;
 begin
-  if CurrentEntry = nil then Exit();
+  if CurrentEntry = nil then Exit( Source );
   Exit(FirstEntry^.Target);
 end;
 
@@ -1241,6 +1243,11 @@ begin
   Exit( Max( B.y - A.y, 0 ) );
 end;
 
+function TArea.Dim : TCoord2D;
+begin
+  Exit( B - A + UnitCoord2D );
+end;
+
 function TArea.RandomCoord( aRNG : TRNG ) : TCoord2D;
 begin
   Result.Random( aRNG, A, B );
@@ -1274,9 +1281,11 @@ begin
 end;
 
 function TArea.RandomEdgeCoord( aRNG : TRNG ) : TCoord2D;
-var iRoll  : Word;
-    iXs,iYs : Word;
+var iRoll   : Integer;
+    iXs,iYs : Integer;
 begin
+  // a single row or column is all edge; the formula below would count it twice
+  if ( A.X = B.X ) or ( A.Y = B.Y ) then Exit( RandomCoord( aRNG ) );
   iXs := B.X - A.X + 1;
   iYs := B.Y - A.Y - 1;
   iRoll := aRNG.RLongInt( 2 * iXs + 2 * iYs );
@@ -1298,9 +1307,20 @@ begin
 end;
 
 function TArea.RandomInnerEdgeCoord( aRNG : TRNG ) : TCoord2D;
-var iRoll  : Word;
-    iXs,iYs : Word;
+var iRoll   : Integer;
+    iXs,iYs : Integer;
 begin
+  // a single row or column: its inner edge is everything but the two ends
+  if A.Y = B.Y then
+  begin
+    Result.Random( aRNG, A.ifInc( 1, 0 ), B.ifInc( -1, 0 ) );
+    Exit;
+  end;
+  if A.X = B.X then
+  begin
+    Result.Random( aRNG, A.ifInc( 0, 1 ), B.ifInc( 0, -1 ) );
+    Exit;
+  end;
   iXs := B.X - A.X - 1;
   iYs := B.Y - A.Y - 1;
   iRoll := aRNG.RLongInt( 2 * iXs + 2 * iYs );
@@ -1339,7 +1359,7 @@ end;
 function TArea.RandomSubArea( aRNG : TRNG; aDim : TCoord2D ) : TArea;
 var iCoord : TCoord2D;
 begin
-  iCoord.Random( aRNG, A, B - aDim );
+  iCoord.Random( aRNG, A, B - aDim + UnitCoord2D );
   Result.Create( iCoord, iCoord + aDim.ifInc( -1, -1 ) );
 end;
 
@@ -1449,10 +1469,10 @@ end;
 
 procedure TArea.Expand ( x, y : Integer ) ;
 begin
-  A.x += x;
-  A.y += y;
-  B.x -= x;
-  B.y -= y;
+  A.x -= x;
+  A.y -= y;
+  B.x += x;
+  B.y += y;
 end;
 
 function TArea.TopRight: TCoord2D;
