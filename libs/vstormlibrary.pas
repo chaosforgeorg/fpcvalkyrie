@@ -27,11 +27,21 @@ const
 
 type PHandle = ^THandle;
 
+// StormLib takes filesystem paths as TCHAR: UTF-16 in the Windows Unicode build,
+// char elsewhere. Names inside an archive are always char.
+{$IFDEF WINDOWS}
+type TStormPath = UnicodeString;
+     PStormPath = PWideChar;
+{$ELSE}
+type TStormPath = AnsiString;
+     PStormPath = PChar;
+{$ENDIF}
+
 var
   SFileGetLocale : function() : Cardinal; extdecl;
   SFileSetLocale : function( lcNewLocale : Cardinal ) : Cardinal; extdecl;
 
-  SFileOpenArchive    : function(const szMpqName : PChar; dwPriority : Cardinal; dwFlags : Cardinal; phMpq : PHandle) : Boolean; extdecl;
+  SFileOpenArchive    : function(const szMpqName : PStormPath; dwPriority : Cardinal; dwFlags : Cardinal; phMpq : PHandle) : Boolean; extdecl;
   SFileCloseArchive   : function(hMpq : THandle) : Boolean; extdecl;
 
 //  SFileCreateArchive  : function(const szMpqName : PChar; dwFlags : Cardinal; dwMaxFileCount : Cardinal; phMpq : PHandle) : Boolean; extdecl;
@@ -62,7 +72,7 @@ var
   SFileHasFile     : function(hMpq : THandle; const szFileName : PChar ) : Boolean; extdecl;
   SFileGetFileName : function(hFile : THandle; szFileName : PChar ) : Boolean; extdecl;
   SFileGetFileInfo : function(hMpqFile : THandle; dwInfoType : Cardinal; pvFileInfo : Pointer; cbFileInfo : Cardinal; pcbLengthNeeded : PCardinal) : Boolean; extdecl;
-  SFileExtractFile : function(hMpq : THandle; const szToExtract : PChar; const szExtracted : PChar; dwSearchScope : Cardinal) : Boolean; extdecl;
+  SFileExtractFile : function(hMpq : THandle; const szToExtract : PChar; const szExtracted : PStormPath; dwSearchScope : Cardinal) : Boolean; extdecl;
 
 //  SFileVerifyFile       : function(hMpq : THandle; const szFileName : PChar; dwFlags : Cardinal) : Cardinal; extdecl;
 //  SFileVerifyRawData    : function(hMpq : THandle; dwWhatToVerify : Cardinal; const szFileName : PChar) : Integer; extdecl;
